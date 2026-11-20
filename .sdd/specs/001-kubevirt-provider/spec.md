@@ -418,6 +418,7 @@ Each requirement has an ID (`FR-B<section>.<n>`). Each must be traceable to at l
 | `interfaces[]` | `{name, binding: Masquerade\|Bridge, model, macAddress}`, listMap on `name` | Per-interface overrides keyed by the portable interface name. Default binding is `Masquerade` on the pod network and `Bridge` on Multus |
 | `sshKeyPropagation` | `{method: NoCloud \| ConfigDrive \| QemuGuestAgent, users[]}`. The default method follows `cloudInitDataSource`. CEL requires `users` for `QemuGuestAgent`, and rejects `NoCloud` with `cloudInitDataSource: ConfigDrive` (and the reverse), which KubeVirt rejects (`vmi-create-admitter.go` ~L1710–1735) | How `sshPublicKeys` reach the guest |
 | `cloudInitDataSource` | enum `NoCloud` (default) \| `ConfigDrive` | The cloud-init datasource |
+| `templateAnnotations` | map | Added to the VMI template, for KubeVirt features driven by VMI annotations (for example hook sidecars). Added during implementation (provider findings F18) |
 
 - **FR-B2.4** Status:
   - Contract paths: `addresses[]`, `powerState`, `providerID`, `providerMetadata`, and `conditions[]` with `InfrastructureReady` and `UpToDate`.
@@ -457,7 +458,7 @@ Each requirement has an ID (`FR-B<section>.<n>`). Each must be traceable to at l
   - **Absent:** the first write is a `Create`. An `AlreadyExists` reply leads to another `Get`.
   - **Present, and owned:** if the object is controlled by the machine's UID (or is a retained disk tracked under FR-B4.3), the provider writes with Apply.
   - **Present, and foreign:** the result is `InfrastructureReady=False/NameConflict`, and nothing is written or deleted.
-  - **Re-adding a disk name:** every disk DataVolume and PVC carries the annotation `infrastructure.kubevirt.vm-api.io/source-fingerprint`, a hash of the portable `source`, `storageClassName`, and the machine UID.
+  - **Re-adding a disk name:** every disk DataVolume and PVC carries the annotation `infrastructure.kubevirt.vm-api.io/source-fingerprint`, a hash of the portable `source` and `storageClassName`. The machine UID is deliberately excluded, so that a new machine of the same name can reattach a retained disk.
     - The disk is re-adopted only when the name is re-added to the spec while the retained disk (FR-B8.4) still exists **and** the fingerprint matches. Re-adoption removes the `retained-from` label and sets the owner reference according to FR-B4.3 (none if `deleteOnTermination: false`).
     - If the fingerprint differs, the result is `NameConflict`: "disk X was previously retained with a different source; delete or rename it". Old contents are never silently attached under a new source.
 - **FR-B4.3** Every child carries the label `infrastructure.kubevirt.vm-api.io/machine: <name>`, the label `vm-api.io/virtual-machine: <vm>`, and the annotation `infrastructure.kubevirt.vm-api.io/machine-uid: <uid>`.
@@ -568,6 +569,7 @@ Every interface is matched by MAC. `set-name` is never used. The renderer is a p
 | Child VM `metadata.deletionTimestamp` set | last observed | False / `Deleting` |
 | `status.firstBootTime` unset, **and** (child VM absent, or the **boot** DataVolume not `Succeeded`, or `WaitingForVolumeBinding`) | unset | False / `Provisioning`, with DataVolume progress in the message |
 | No running VMI, and `printableStatus` ∈ {`ErrorPvcNotFound`, `DataVolumeError`} | `PoweredOff` | False / `StorageNotReady` |
+| VMI `deletionTimestamp` set and not final (being torn down) | `PoweredOn` | False / `Stopping` |
 | VMI `Running`, `Paused=True` with reason `PausedIOError` | `Suspended` | False / `PausedIOError` |
 | VMI `Running`, `Paused=True` with reason `PausedByMigrationMonitor`, or a migration in progress (`migrationState != nil && !migrationState.completed`) | `PoweredOn` | True / `Migrating` |
 | VMI `Running`, `Paused=True` with reason `PausedByUser` | `Suspended` | desired `Suspended` → True / `Suspended`. Otherwise False / `Resuming` |
@@ -599,7 +601,7 @@ Every interface is matched by MAC. `set-name` is never used. The renderer is a p
   - every PVC's capacity is at least its request, and its VAC is current
   - no blocking error is pending
 
-  Otherwise it is False, using the first matching reason in this precedence: `Unauthorized` > `InvalidConfiguration` > `ReferenceNotFound` > `NameConflict` > `UnsupportedByProvider` > `InvalidPowerTransition` > `RequiresPowerOff` (from `RestartRequired`) > `DiskProvisioning` > `Resizing` > `Modifying` > `Pending` (generation not yet observed). The message is the first item followed by "(and N more)", as in AWS. Before first observation, the status is Unknown / `NotObserved`.
+  Otherwise it is False, using the first matching reason in this precedence: `Unauthorized` > `InvalidConfiguration` > `ReferenceNotFound` > `NameConflict` > `UnsupportedByProvider` > `InvalidPowerTransition` > `RequiresPowerOff` (from `RestartRequired`) > `DiskProvisioning` > `Resizing` > `Modifying` > `Pending` (generation not yet observed). The message lists every issue, most important first, separated by `; ` and capped at 2000 characters. This deliberately differs from AWS's "first item (and N more)": the real e2e run showed a gap hidden behind the count. Before first observation, the status is Unknown / `NotObserved`.
 - **FR-B6.6** Each unsupported entry is phrased as "<field path> is not applied: <why>[; <what to do>]", as in AWS `unsupported.go`. A test asserts that every UNSUP row in §7.5 produces its message.
 - **FR-B6.7** All condition construction lives in `conditions.go`. Reasons are typed constants. A test asserts that no other file builds a `metav1.Condition`.
 - **FR-B6.8** Status is written at most once per reconcile, only when it has changed, with a conflict retry against the current `resourceVersion` (Proxmox `statusWriter`).

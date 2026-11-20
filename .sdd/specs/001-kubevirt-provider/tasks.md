@@ -1,5 +1,13 @@
 # Tasks: 001-kubevirt-provider
 
+> **Status (2026-11-20):** implemented.
+>
+> - **Phases 0–1:** in this repo, commits `3beff36`, `f4d279d` and `c0afc8e`.
+> - **Phases 2–5:** in the sibling repo `vm-api-provider-kubevirt`.
+> - **Results:** the real-guest e2e passes on kind and Podman, arm64 under emulation.
+> - **Findings:** discoveries made during implementation are recorded in that repo's `docs/findings.md` (F1–F18).
+> - **Not yet run:** the x86-only paths (`full` profile: Secure Boot and the vTPM), the CSI-dependent paths (expansion, VolumeAttributesClass, snapshot sources), and the SC-4 chaos test (T069).
+
 This file breaks [plan.md](plan.md) into tasks, which implement [spec.md](spec.md).
 
 **Format.** `- [ ] T### [P?] [Repo] Description (refs)`
