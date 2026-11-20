@@ -297,7 +297,7 @@ type NetworkSpec struct {
 	// +listType=atomic
 
 	// Nameservers is the list of DNS server addresses configured in the guest.
-	// It applies to every interface that does not specify its own. When
+	// It applies to the guest as a whole. When
 	// omitted, resolvers come from whatever the attached networks supply,
 	// typically over DHCP.
 	//
@@ -310,7 +310,7 @@ type NetworkSpec struct {
 	// +listType=atomic
 
 	// SearchDomains is the DNS search list configured in the guest. As with
-	// Nameservers, it applies to every interface that does not specify its own.
+	// Nameservers, it applies to the guest as a whole.
 	SearchDomains []string `json:"searchDomains,omitempty"`
 
 	// +kubebuilder:validation:MaxItems=10

@@ -102,12 +102,16 @@ const (
 // pattern — the same reason a Cluster API cluster can sit provisioning for a
 // long time without anything being wrong.
 const (
-	// VirtualMachineConditionReady summarizes whether the machine is running
-	// and usable.
+	// VirtualMachineConditionReady summarizes whether the machine has
+	// converged to its desired power state and is healthy in that state. The
+	// reason names the state: a machine deliberately powered off and stopped
+	// as asked is Ready with reason Stopped, not unready. It mirrors
+	// InfrastructureReady.
 	VirtualMachineConditionReady = "Ready"
 
 	// VirtualMachineConditionInfrastructureReady reports whether the provider
-	// object has been adopted and is reporting a healthy backend machine.
+	// object has been adopted and is reporting a healthy backend machine in
+	// its desired power state.
 	VirtualMachineConditionInfrastructureReady = "InfrastructureReady"
 
 	// VirtualMachineConditionUpToDate reports whether the backend machine
@@ -199,8 +203,8 @@ const (
 // referring object, so a provider could not roll its API forward without
 // rewriting every VirtualMachine that points at it. Instead the group and kind
 // identify the resource and the served version is resolved at runtime — for the
-// infrastructure object, from the contract version the provider's CRD
-// advertises via a well-known label. This mirrors Cluster API's
+// infrastructure object, through API discovery to the group's preferred served
+// version. This mirrors Cluster API's
 // ContractVersionedObjectReference, which made the same move away from a
 // versioned reference for the same reason.
 //
