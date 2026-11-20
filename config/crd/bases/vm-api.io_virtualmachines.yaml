@@ -671,7 +671,7 @@ spec:
                   nameservers:
                     description: |-
                       Nameservers is the list of DNS server addresses configured in the guest.
-                      It applies to every interface that does not specify its own. When
+                      It applies to the guest as a whole. When
                       omitted, resolvers come from whatever the attached networks supply,
                       typically over DHCP.
 
@@ -686,7 +686,7 @@ spec:
                   searchDomains:
                     description: |-
                       SearchDomains is the DNS search list configured in the guest. As with
-                      Nameservers, it applies to every interface that does not specify its own.
+                      Nameservers, it applies to the guest as a whole.
                     items:
                       type: string
                     type: array

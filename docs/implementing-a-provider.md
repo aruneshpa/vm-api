@@ -60,9 +60,24 @@ The [generic controller package](https://github.com/vm-api/vm-api/tree/main/cont
 
 Register both the [generic API scheme](https://github.com/vm-api/vm-api/blob/main/api/v1alpha1/groupversion_info.go) and your provider's scheme. Add a watch that maps changes to the generic VM back to its provider resource so desired-state updates reach your reconciler promptly.
 
-Configure permissions for the generic VM, its status and finalizers, and the provider resource. The core needs to read provider status, patch ownership metadata, and delete provider resources. Review the checked-in RBAC markers against your actual provider group; do not assume permissions for an existing provider cover a new integration.
+Configure permissions for the generic VM, its status and finalizers, events, and the provider resource. On the provider resource the core needs `get`, `list`, `watch`, `patch`, and `delete`. Review the checked-in RBAC markers against your actual provider group; do not assume permissions for an existing provider cover a new integration.
 
-The current core uses timed reconciliation for provider states it does not watch directly. Account for asynchronous convergence in both the provider and its tests.
+## How the core observes your resource
+
+The core never imports provider Go types. Once it has adopted an object of a given provider kind, it starts a metadata-only watch on that kind and maps every event back through the controller owner reference it set. That is why `list` and `watch` are required. A change to your object's status, such as a power-state change or a new address, reaches the generic VM promptly, with no further edit to it.
+
+Before adoption, the kind cannot be watched yet, so the core polls on a short interval while the provider object is missing or does not link back.
+
+## Deletion
+
+Deleting a generic VM deletes its provider object only when one of these holds:
+
+- the provider object carries a controller owner reference to that VM's UID, or
+- the provider object is mutually linked and has no controller yet, which covers the window before adoption completes.
+
+Otherwise the core leaves the object alone, emits a `ProviderNotOwned` event, and lets the generic VM go. A mistyped `infrastructureRef` is never destructive.
+
+`Ready` mirrors your `InfrastructureReady` condition. It means "converged to the desired power state and healthy in it". A machine that is stopped because it was asked to stop should be `True` with a reason such as `Stopped`.
 
 ## Platform lifecycle and recovery
 
