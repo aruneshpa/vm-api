@@ -17,7 +17,10 @@ import (
 // arbitrary sizing; a provider that cannot honor it reports that through the
 // UpToDate condition with reason UnsupportedByProvider, rather than at admission
 // rather than silently rounding to a nearby profile.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.resources)",message="exactly one of name or resources must be set"
 type InstanceTypeSpec struct {
+	// +kubebuilder:validation:MinLength=1
 	// +optional
 
 	// Name references a named sizing profile curated by an administrator — a
@@ -40,7 +43,10 @@ type InstanceTypeSpec struct {
 	Resources *ResourceSpec `json:"resources,omitempty"`
 }
 
-// ResourceSpec is inline compute sizing.
+// ResourceSpec is inline compute sizing. Both fields are required when it is
+// used: half a size is not a size on any platform.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.cpus) && has(self.memory)",message="resources must set both cpus and memory"
 type ResourceSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
@@ -56,7 +62,9 @@ type ResourceSpec struct {
 
 // DiskSource describes where a disk's initial contents come from.
 //
-// Exactly one of Image, Snapshot, or Blank should be set.
+// Exactly one of Image, Snapshot, or Blank must be set.
+//
+// +kubebuilder:validation:XValidation:rule="[has(self.image), has(self.snapshot), has(self.blank) && self.blank].filter(x, x).size() == 1",message="exactly one of image, snapshot, or blank must be set"
 type DiskSource struct {
 	// +optional
 
@@ -79,6 +87,11 @@ type DiskSource struct {
 }
 
 // BootDiskSpec describes the primary (boot) disk.
+//
+// A blank boot disk is allowed, for network-boot installs, but like any blank
+// disk it has no source to take its size from.
+//
+// +kubebuilder:validation:XValidation:rule="!(has(self.source.blank) && self.source.blank) || has(self.sizeGiB)",message="a blank disk must set sizeGiB"
 type BootDiskSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="boot disk source is immutable once the disk exists"
 	// +required
@@ -175,6 +188,8 @@ type BootDiskSpec struct {
 }
 
 // DiskSpec describes an additional (data) disk.
+//
+// +kubebuilder:validation:XValidation:rule="!(has(self.source.blank) && self.source.blank) || has(self.sizeGiB)",message="a blank disk must set sizeGiB"
 type DiskSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
@@ -343,18 +358,33 @@ type NetworkInterfaceSpec struct {
 	// provider selects a default network for the namespace.
 	Network *ObjectReference `json:"network,omitempty"`
 
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=49
+	// +kubebuilder:validation:items:XValidation:rule="isIP(self) || isCIDR(self)",message="each address must be an IP address or an IP address with a prefix length"
 	// +optional
 	// +listType=atomic
 
-	// Addresses assigns specific IP addresses to this interface, as bare
-	// addresses without a prefix length — for example "10.0.1.5", not
-	// "10.0.1.5/24".
+	// Addresses assigns specific IP addresses to this interface, either bare
+	// — "10.0.1.5" — or with a prefix length — "10.0.1.5/24".
 	//
-	// The prefix is deliberately absent because on the cloud platforms it is a
-	// property of the attached network rather than of the interface: EC2 takes
-	// a bare PrivateIpAddress whose mask comes from the subnet, and GCE takes
-	// a bare networkIP that must fall inside the regional subnetwork. A
-	// caller-supplied prefix would be either redundant or contradictory.
+	// A bare address takes its prefix from the attached network. That is how
+	// the cloud platforms work: EC2 takes a bare PrivateIpAddress whose mask
+	// comes from the subnet, and GCE takes a bare networkIP that must fall
+	// inside the regional subnetwork.
+	//
+	// The prefix is accepted because, where the provider configures the guest
+	// directly, nothing else can supply it. vSphere guest customization takes
+	// an IP and a mask per adapter, Proxmox cloud-init takes ip=addr/prefix,
+	// and KubeVirt on a bridged secondary network configures the guest through
+	// cloud-init network-config, which needs addr/prefix. Without it here,
+	// each such provider invents its own provider-only field; one of them
+	// already did, and could express only a single prefix for every
+	// interface. Where the network defines the prefix, a supplied prefix that
+	// disagrees with it is reported by the provider through UpToDate with
+	// reason InvalidConfiguration, not rejected at admission, because only the
+	// provider can see the subnet. A provider that configures the guest
+	// directly and is given a bare address with no network-supplied prefix
+	// reports InvalidConfiguration naming the interface.
 	//
 	// This is not mutually exclusive with the DHCP fields. On the cloud
 	// platforms an address set here is reserved through the platform API and
@@ -363,6 +393,28 @@ type NetworkInterfaceSpec struct {
 	// fields. Whether an address is requested and how it reaches the guest are
 	// separate questions.
 	Addresses []string `json:"addresses,omitempty"`
+
+	// +kubebuilder:validation:MaxLength=39
+	// +kubebuilder:validation:XValidation:rule="isIP(self) && ip(self).family() == 4",message="gateway4 must be an IPv4 address"
+	// +optional
+
+	// Gateway4 is the IPv4 default gateway for this interface's static
+	// addresses. It is ignored when the interface takes its IPv4
+	// configuration from DHCP. Several interfaces may each set one; providers
+	// that render guest network configuration install one default route per
+	// gateway with metric 100 plus the interface's index, so the first
+	// interface wins. Where the platform derives the gateway from the network,
+	// a value that disagrees is reported through UpToDate rather than
+	// silently replaced.
+	Gateway4 *string `json:"gateway4,omitempty"`
+
+	// +kubebuilder:validation:MaxLength=39
+	// +kubebuilder:validation:XValidation:rule="isIP(self) && ip(self).family() == 6",message="gateway6 must be an IPv6 address"
+	// +optional
+
+	// Gateway6 is the IPv6 default gateway for this interface's static
+	// addresses, with the same semantics as Gateway4.
+	Gateway6 *string `json:"gateway6,omitempty"`
 
 	// +optional
 
@@ -443,6 +495,63 @@ type BootstrapSpec struct {
 	CloudInit *CloudInitSpec `json:"cloudInit,omitempty"`
 }
 
+// +kubebuilder:validation:Enum=BIOS;UEFI
+
+// FirmwareType selects the virtual platform firmware.
+type FirmwareType string
+
+const (
+	// FirmwareTypeBIOS selects legacy BIOS firmware.
+	FirmwareTypeBIOS FirmwareType = "BIOS"
+
+	// FirmwareTypeUEFI selects UEFI firmware.
+	FirmwareTypeUEFI FirmwareType = "UEFI"
+)
+
+// FirmwareSpec describes the virtual platform firmware and its security
+// devices. Every field is optional; omitted means the provider's or the boot
+// image's default, which on GCE and EC2 is decided by the image.
+//
+// Every reference platform exposes all three: vSphere through boot options and
+// a vTPM device, GCE through Shielded VM settings, Proxmox through OVMF, an
+// EFI disk and a TPM state disk, and KubeVirt through its bootloader and TPM
+// device. On EC2, Secure Boot and the TPM are properties of the AMI rather
+// than of the instance, so an EC2 provider honors a request the image
+// satisfies and otherwise reports UnsupportedByProvider.
+//
+// +kubebuilder:validation:XValidation:rule="!(has(self.type) && self.type == 'BIOS' && has(self.secureBoot) && self.secureBoot)",message="secureBoot cannot be enabled with BIOS firmware"
+type FirmwareSpec struct {
+	// +optional
+
+	// Type selects BIOS or UEFI firmware. Immutable once set, which is
+	// enforced on VirtualMachineSpec so that unsetting it and setting a
+	// different value is refused too: a guest installed under one firmware
+	// does not boot under the other, and EC2 fixes boot mode at launch.
+	//
+	// Setting it on an existing machine that never had it is accepted, and
+	// changes nothing unless it matches the machine's actual firmware; a
+	// provider reports a mismatch through UpToDate.
+	Type FirmwareType `json:"type,omitempty"`
+
+	// +optional
+
+	// SecureBoot enables UEFI Secure Boot. It cannot be combined with an
+	// explicit Type BIOS; with Type omitted it asks for UEFI with Secure Boot
+	// where the image allows it. Mutable: on most platforms a change applies
+	// at the next power cycle, reported through UpToDate with reason
+	// RequiresPowerOff.
+	SecureBoot *bool `json:"secureBoot,omitempty"`
+
+	// +optional
+
+	// TPM attaches a virtual TPM 2.0 whose state persists across power
+	// cycles. Persistence is part of the contract, because a TPM that forgets
+	// its state on reboot breaks measured boot and disk encryption, which are
+	// the reasons to ask for one. A provider that can only offer an ephemeral
+	// TPM reports UnsupportedByProvider.
+	TPM *bool `json:"tpm,omitempty"`
+}
+
 // SchedulingSpec carries placement economics.
 type SchedulingSpec struct {
 	// +optional
@@ -464,6 +573,8 @@ type SchedulingSpec struct {
 
 // VirtualMachineSpec is the portable, provider-agnostic description of a
 // virtual machine.
+//
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.firmware) || !has(oldSelf.firmware.type) || (has(self.firmware) && has(self.firmware.type) && self.firmware.type == oldSelf.firmware.type)",message="firmware.type is immutable once set"
 type VirtualMachineSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="infrastructureRef is immutable"
 	// +required
@@ -502,6 +613,11 @@ type VirtualMachineSpec struct {
 
 	// InstanceType selects compute sizing, including any accelerator.
 	InstanceType *InstanceTypeSpec `json:"instanceType,omitempty"`
+
+	// +optional
+
+	// Firmware selects boot firmware, Secure Boot and a virtual TPM.
+	Firmware *FirmwareSpec `json:"firmware,omitempty"`
 
 	// +optional
 
