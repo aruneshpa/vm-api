@@ -6,6 +6,7 @@ package virtualmachine_test
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
@@ -43,6 +44,34 @@ func newNamespace() string {
 	}
 	Expect(k8sClient.Create(context.Background(), ns)).To(Succeed())
 	return ns.Name
+}
+
+// waitForOwnerReference waits until the core has adopted the provider object.
+func waitForOwnerReference(ctx context.Context, namespace, name string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		p := newStubProvider(namespace, name)
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, p)).To(Succeed())
+		g.Expect(p.GetOwnerReferences()).To(HaveLen(1))
+	}).Should(Succeed())
+}
+
+// setProviderStatus writes a ready provider status with one address.
+func setProviderStatus(ctx context.Context, namespace, name, powerState, address string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		p := newStubProvider(namespace, name)
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, p)).To(Succeed())
+		addr := map[string]any{"interface": "eth0", "type": "InternalIP", "address": address}
+		g.Expect(unstructured.SetNestedSlice(p.Object, []any{addr}, "status", "addresses")).To(Succeed())
+		g.Expect(unstructured.SetNestedField(p.Object, powerState, "status", "powerState")).To(Succeed())
+		conditions := []any{
+			map[string]any{"type": "InfrastructureReady", "status": "True", "reason": "Reported", "message": "",
+				"lastTransitionTime": "2026-01-01T00:00:00Z"},
+		}
+		g.Expect(unstructured.SetNestedSlice(p.Object, conditions, "status", "conditions")).To(Succeed())
+		g.Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+	}).Should(Succeed())
 }
 
 var _ = Describe("Reconcile", func() {
@@ -137,6 +166,71 @@ var _ = Describe("Reconcile", func() {
 		})
 	})
 
+	When("the provider object changes after it is ready", func() {
+		BeforeEach(func() {
+			provider.SetAnnotations(map[string]string{annotationKey: vm.Name})
+			Expect(k8sClient.Create(ctx, provider)).To(Succeed())
+			Expect(k8sClient.Create(ctx, vm)).To(Succeed())
+
+			waitForOwnerReference(ctx, providerNS, provider.GetName())
+			setProviderStatus(ctx, providerNS, provider.GetName(), "PoweredOn", "10.0.0.9")
+
+			Eventually(func(g Gomega) {
+				obj := &vmv1alpha1.VirtualMachine{}
+				g.Expect(k8sClient.Get(ctx, vmKey, obj)).To(Succeed())
+				g.Expect(obj.Status.Ready).To(BeTrue())
+				g.Expect(obj.Status.PowerState).To(Equal(vmv1alpha1.PowerStateOn))
+			}).WithTimeout(15 * time.Second).Should(Succeed())
+		})
+
+		It("reflects provider status changes after readiness without a VM edit", func() {
+			// Ready with an address is the state in which the core used to
+			// stop polling, so only a watch on the provider kind can carry
+			// this change across.
+			setProviderStatus(ctx, providerNS, provider.GetName(), "PoweredOff", "10.0.0.10")
+
+			Eventually(func(g Gomega) {
+				obj := &vmv1alpha1.VirtualMachine{}
+				g.Expect(k8sClient.Get(ctx, vmKey, obj)).To(Succeed())
+				g.Expect(obj.Status.PowerState).To(Equal(vmv1alpha1.PowerStateOff))
+				g.Expect(obj.Status.Addresses).To(ConsistOf(vmv1alpha1.VirtualMachineAddress{
+					Interface: "eth0",
+					Type:      vmv1alpha1.VirtualMachineAddressInternalIP,
+					Address:   "10.0.0.10",
+				}))
+			}).Should(Succeed())
+		})
+	})
+
+	When("the generic object is deleted while its reference names an unlinked object", func() {
+		BeforeEach(func() {
+			Expect(k8sClient.Create(ctx, provider)).To(Succeed())
+			Expect(k8sClient.Create(ctx, vm)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				obj := &vmv1alpha1.VirtualMachine{}
+				g.Expect(k8sClient.Get(ctx, vmKey, obj)).To(Succeed())
+				g.Expect(obj.Finalizers).ToNot(BeEmpty())
+			}).Should(Succeed())
+		})
+
+		It("lets the generic object go away and leaves the unlinked object alone", func() {
+			Expect(k8sClient.Delete(ctx, vm)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				obj := &vmv1alpha1.VirtualMachine{}
+				err := k8sClient.Get(ctx, vmKey, obj)
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			}).Should(Succeed())
+
+			Consistently(func(g Gomega) {
+				p := newStubProvider(providerNS, provider.GetName())
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: providerNS, Name: provider.GetName()}, p)).To(Succeed())
+				g.Expect(p.GetDeletionTimestamp()).To(BeNil())
+			}).Should(Succeed())
+		})
+	})
+
 	When("the reference is one-sided: the provider object does not name the generic object back", func() {
 		BeforeEach(func() {
 			Expect(k8sClient.Create(ctx, provider)).To(Succeed())
@@ -215,11 +309,10 @@ var _ = Describe("Reconcile", func() {
 			Expect(k8sClient.Create(ctx, provider)).To(Succeed())
 			Expect(k8sClient.Create(ctx, vm)).To(Succeed())
 
-			Eventually(func(g Gomega) {
-				obj := &vmv1alpha1.VirtualMachine{}
-				g.Expect(k8sClient.Get(ctx, vmKey, obj)).To(Succeed())
-				g.Expect(obj.Finalizers).ToNot(BeEmpty())
-			}).Should(Succeed())
+			// Wait for adoption, not only for the finalizer: the core
+			// deletes only a provider object it controls (or a mutually
+			// linked one nothing controls yet).
+			waitForOwnerReference(ctx, providerNS, provider.GetName())
 		})
 
 		It("deletes the provider object, and only then lets the generic object go away", func() {
