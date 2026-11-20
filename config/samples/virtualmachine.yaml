@@ -20,6 +20,12 @@ spec:
   instanceType:
     name: standard-4
 
+  # Boot firmware and its security devices. Omit to take the image's default.
+  firmware:
+    type: UEFI
+    secureBoot: true
+    tpm: true
+
   bootDisk:
     source:
       image:
@@ -48,6 +54,24 @@ spec:
           name: app-net
         dhcp4: true
         publicIP: true
+      # A statically addressed second interface. The prefix and gateway are
+      # needed where the provider configures the guest directly.
+      - name: eth1
+        network:
+          apiGroup: infrastructure.vsphere.vm-api.io
+          kind: Network
+          name: storage-net
+        dhcp4: false
+        addresses:
+          - 192.168.50.10/24
+        gateway4: 192.168.50.1
+
+  # A blank data disk must state its size: there is no source to take it from.
+  disks:
+    - name: data
+      sizeGiB: 100
+      source:
+        blank: true
 
   bootstrap:
     cloudInit:

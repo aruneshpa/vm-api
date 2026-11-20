@@ -179,6 +179,9 @@ spec:
                     x-kubernetes-validations:
                     - message: boot disk source is immutable once the disk exists
                       rule: self == oldSelf
+                    - message: exactly one of image, snapshot, or blank must be set
+                      rule: '[has(self.image), has(self.snapshot), has(self.blank)
+                        && self.blank].filter(x, x).size() == 1'
                   storageClassName:
                     description: |-
                       StorageClassName names the storage.k8s.io StorageClass this disk is
@@ -239,6 +242,9 @@ spec:
                 required:
                 - source
                 type: object
+                x-kubernetes-validations:
+                - message: a blank disk must set sizeGiB
+                  rule: '!(has(self.source.blank) && self.source.blank) || has(self.sizeGiB)'
               bootstrap:
                 description: Bootstrap describes guest initialization.
                 properties:
@@ -388,6 +394,10 @@ spec:
                       x-kubernetes-validations:
                       - message: disk source is immutable once the disk exists
                         rule: self == oldSelf
+                      - message: exactly one of image, snapshot, or blank must be
+                          set
+                        rule: '[has(self.image), has(self.snapshot), has(self.blank)
+                          && self.blank].filter(x, x).size() == 1'
                     storageClassName:
                       description: |-
                         StorageClassName names the storage.k8s.io StorageClass this disk is
@@ -449,6 +459,9 @@ spec:
                   - name
                   - source
                   type: object
+                  x-kubernetes-validations:
+                  - message: a blank disk must set sizeGiB
+                    rule: '!(has(self.source.blank) && self.source.blank) || has(self.sizeGiB)'
                 maxItems: 60
                 type: array
                 x-kubernetes-list-map-keys:
@@ -459,6 +472,45 @@ spec:
                   FailureDomain pins the VM to a zone or availability zone. The value is
                   an opaque, provider-interpreted string.
                 type: string
+              firmware:
+                description: Firmware selects boot firmware, Secure Boot and a virtual
+                  TPM.
+                properties:
+                  secureBoot:
+                    description: |-
+                      SecureBoot enables UEFI Secure Boot. It cannot be combined with an
+                      explicit Type BIOS; with Type omitted it asks for UEFI with Secure Boot
+                      where the image allows it. Mutable: on most platforms a change applies
+                      at the next power cycle, reported through UpToDate with reason
+                      RequiresPowerOff.
+                    type: boolean
+                  tpm:
+                    description: |-
+                      TPM attaches a virtual TPM 2.0 whose state persists across power
+                      cycles. Persistence is part of the contract, because a TPM that forgets
+                      its state on reboot breaks measured boot and disk encryption, which are
+                      the reasons to ask for one. A provider that can only offer an ephemeral
+                      TPM reports UnsupportedByProvider.
+                    type: boolean
+                  type:
+                    description: |-
+                      Type selects BIOS or UEFI firmware. Immutable once set, which is
+                      enforced on VirtualMachineSpec so that unsetting it and setting a
+                      different value is refused too: a guest installed under one firmware
+                      does not boot under the other, and EC2 fixes boot mode at launch.
+
+                      Setting it on an existing machine that never had it is accepted, and
+                      changes nothing unless it matches the machine's actual firmware; a
+                      provider reports a mismatch through UpToDate.
+                    enum:
+                    - BIOS
+                    - UEFI
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: secureBoot cannot be enabled with BIOS firmware
+                  rule: '!(has(self.type) && self.type == ''BIOS'' && has(self.secureBoot)
+                    && self.secureBoot)'
               infrastructureRef:
                 description: |-
                   InfrastructureRef points at the provider object that carries
@@ -520,6 +572,7 @@ spec:
                       collapse back into profile selection for most providers. A portable
                       per-VM accelerator field is expected once Dynamic Resource Allocation
                       offers a shape that holds across providers.
+                    minLength: 1
                     type: string
                   resources:
                     description: |-
@@ -541,7 +594,13 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
+                    x-kubernetes-validations:
+                    - message: resources must set both cpus and memory
+                      rule: has(self.cpus) && has(self.memory)
                 type: object
+                x-kubernetes-validations:
+                - message: exactly one of name or resources must be set
+                  rule: has(self.name) != has(self.resources)
               network:
                 description: |-
                   Network describes the VM's guest network configuration: settings that
@@ -577,15 +636,27 @@ spec:
                       properties:
                         addresses:
                           description: |-
-                            Addresses assigns specific IP addresses to this interface, as bare
-                            addresses without a prefix length — for example "10.0.1.5", not
-                            "10.0.1.5/24".
+                            Addresses assigns specific IP addresses to this interface, either bare
+                            — "10.0.1.5" — or with a prefix length — "10.0.1.5/24".
 
-                            The prefix is deliberately absent because on the cloud platforms it is a
-                            property of the attached network rather than of the interface: EC2 takes
-                            a bare PrivateIpAddress whose mask comes from the subnet, and GCE takes
-                            a bare networkIP that must fall inside the regional subnetwork. A
-                            caller-supplied prefix would be either redundant or contradictory.
+                            A bare address takes its prefix from the attached network. That is how
+                            the cloud platforms work: EC2 takes a bare PrivateIpAddress whose mask
+                            comes from the subnet, and GCE takes a bare networkIP that must fall
+                            inside the regional subnetwork.
+
+                            The prefix is accepted because, where the provider configures the guest
+                            directly, nothing else can supply it. vSphere guest customization takes
+                            an IP and a mask per adapter, Proxmox cloud-init takes ip=addr/prefix,
+                            and KubeVirt on a bridged secondary network configures the guest through
+                            cloud-init network-config, which needs addr/prefix. Without it here,
+                            each such provider invents its own provider-only field; one of them
+                            already did, and could express only a single prefix for every
+                            interface. Where the network defines the prefix, a supplied prefix that
+                            disagrees with it is reported by the provider through UpToDate with
+                            reason InvalidConfiguration, not rejected at admission, because only the
+                            provider can see the subnet. A provider that configures the guest
+                            directly and is given a bare address with no network-supplied prefix
+                            reports InvalidConfiguration naming the interface.
 
                             This is not mutually exclusive with the DHCP fields. On the cloud
                             platforms an address set here is reserved through the platform API and
@@ -594,7 +665,13 @@ spec:
                             fields. Whether an address is requested and how it reaches the guest are
                             separate questions.
                           items:
+                            maxLength: 49
                             type: string
+                            x-kubernetes-validations:
+                            - message: each address must be an IP address or an IP
+                                address with a prefix length
+                              rule: isIP(self) || isCIDR(self)
+                          maxItems: 16
                           type: array
                           x-kubernetes-list-type: atomic
                         dhcp4:
@@ -605,6 +682,30 @@ spec:
                         dhcp6:
                           description: DHCP6 requests an IPv6 address via DHCP.
                           type: boolean
+                        gateway4:
+                          description: |-
+                            Gateway4 is the IPv4 default gateway for this interface's static
+                            addresses. It is ignored when the interface takes its IPv4
+                            configuration from DHCP. Several interfaces may each set one; providers
+                            that render guest network configuration install one default route per
+                            gateway with metric 100 plus the interface's index, so the first
+                            interface wins. Where the platform derives the gateway from the network,
+                            a value that disagrees is reported through UpToDate rather than
+                            silently replaced.
+                          maxLength: 39
+                          type: string
+                          x-kubernetes-validations:
+                          - message: gateway4 must be an IPv4 address
+                            rule: isIP(self) && ip(self).family() == 4
+                        gateway6:
+                          description: |-
+                            Gateway6 is the IPv6 default gateway for this interface's static
+                            addresses, with the same semantics as Gateway4.
+                          maxLength: 39
+                          type: string
+                          x-kubernetes-validations:
+                          - message: gateway6 must be an IPv6 address
+                            rule: isIP(self) && ip(self).family() == 6
                         name:
                           description: |-
                             Name identifies this interface within the VirtualMachine. Must be unique
@@ -772,6 +873,10 @@ spec:
             required:
             - infrastructureRef
             type: object
+            x-kubernetes-validations:
+            - message: firmware.type is immutable once set
+              rule: '!has(oldSelf.firmware) || !has(oldSelf.firmware.type) || (has(self.firmware)
+                && has(self.firmware.type) && self.firmware.type == oldSelf.firmware.type)'
           status:
             description: |-
               VirtualMachineStatus is the observed state of a virtual machine.
