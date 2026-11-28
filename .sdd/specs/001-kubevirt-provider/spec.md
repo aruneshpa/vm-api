@@ -596,7 +596,7 @@ Every interface is matched by MAC. `set-name` is never used. The renderer is a p
   - `kubevirt.io/migration-target-node` (during a migration)
 - **FR-B6.5 `UpToDate`** is True / `Applied` only when all of the following hold:
   - the unsupported list is empty
-  - the child VM's `status.observedGeneration == metadata.generation`
+  - the child VM's `status.desiredGeneration == metadata.generation`, meaning virt-controller has synced the latest change. Not `observedGeneration`: in KubeVirt that is the generation the running VMI was started from, and it stays behind until a restart whenever a change needs one (provider findings F20)
   - the child VM has no `RestartRequired=True` condition
   - every PVC's capacity is at least its request, and its VAC is current
   - no blocking error is pending
