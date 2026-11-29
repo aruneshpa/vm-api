@@ -30,7 +30,7 @@ There are two parts:
 | ID | Decision | Rationale |
 |---|---|---|
 | D1 | Field `spec.virtualMachineTemplate: {metadata: {labels, annotations}, spec: <KubeVirt VirtualMachineSpec>}`. | Same shape as CAPK's `virtualMachineTemplate`, which KubeVirt reviewers already know. It embeds the whole `VirtualMachineSpec`, not only the VMI template, so that `preference`, `updateVolumesStrategy` and future VM-level fields are reachable. |
-| D2 | **`virtualMachineTemplate.spec` uses an open schema** (`x-kubernetes-preserve-unknown-fields: true`). `metadata` is typed. | **Size.** KubeVirt's `template.spec` schema is about 133 KB per served version, and its whole VM CRD is 374 KB. Ours is 27.5 KB today. A typed copy fits once, but a second served version pushes our CRD past the 256 KiB `last-applied-configuration` limit of client-side `kubectl apply`, which is why KubeVirt's own CRD needs server-side apply. **Version skew.** A typed schema pins the KubeVirt API version the provider was built with, so a newer KubeVirt field would be pruned. **Required fields.** A typed schema would carry KubeVirt's `required: [template]`, forcing an empty `template:` on every object. |
+| D2 | **`virtualMachineTemplate.spec` uses an open schema** (`x-kubernetes-preserve-unknown-fields: true`). `metadata` is typed. | **Size.** KubeVirt's `VirtualMachineSpec` schema is about 161 KB per served version (`template.spec` alone is 133 KB), and its whole VM CRD is 374 KB. Our CRD's schema is about 12 KB today. A typed copy fits once, but a second served version pushes our CRD past the 256 KiB `last-applied-configuration` limit of client-side `kubectl apply`, which is why KubeVirt's own CRD needs server-side apply. **Version skew.** A typed schema puts the KubeVirt API version into the CRD, so a newer KubeVirt field would be pruned at admission. The controller keeps the template unstructured (FR-B1.2), so the version that matters is the cluster's KubeVirt, which validates the applied VM. **Required fields.** A typed schema would carry KubeVirt's `required: [template]`, forcing an empty `template:` on every object. |
 | D3 | **Validation by server-side apply.** The provider applies the rendered VM with SSA, and KubeVirt's schema and virt-api webhooks validate it. Rejections are reported asynchronously (FR-B6). | Measured: SSA on `kubevirt.io` VMs rejects an unknown field (`field not declared in schema`) whether `fieldValidation` is `Strict`, `Warn` or `Ignore`. So an open schema on our side cannot let a typo through silently. |
 | D4 | **Ownership is enforced at admission by a ValidatingAdmissionPolicy, not by CRD CEL rules or a webhook.** | Measured: CRD CEL rules cannot read fields under an open schema (the rule fails to compile with `undefined field`). A ValidatingAdmissionPolicy can, and it correctly refused or allowed every probe in §9. It needs no webhook server and no certificates. Kubernetes 1.30 is already required for `config/policy`. |
 | D5 | **Ownership is per leaf, not per struct.** | Owning all of `domain.cpu` would block `model`, `dedicatedCpuPlacement`, `numa` and `isolateEmulatorThread`, which are exactly what the template is for. |
@@ -85,6 +85,8 @@ Add this text to `docs/implementing-a-provider.md`, under "Resolve desired confi
 > - Otherwise, report `UpToDate=False` with reason `InvalidConfiguration`, naming both fields.
 >
 > The same applies to maps and lists that both sides contribute to: a key or name collision is refused, not resolved.
+>
+> This rule is about values a user sets. A provider that persists resolved configuration into its own resource (see above) must keep what it writes apart from what users write, for example in status or in separate controller-managed fields, so that its own writes are never mistaken for a conflicting user value.
 
 ### FR-A3 Power keeps working during refusals
 
@@ -141,7 +143,7 @@ type DiskOverride struct {
 ```
 
 - **FR-B1.1** The field is mutable. Changes follow the day-2 rules (FR-B6.3).
-- **FR-B1.2** `Spec` is decoded into `kubevirtv1.VirtualMachineSpec` with `DisallowUnknownFields`. A decode error is reported as `InvalidConfiguration` with the decoder's path. Normally SSA would catch it anyway (D3), but decoding first gives a clearer message and avoids a doomed apply.
+- **FR-B1.2** The template stays **unstructured** end to end. It is never decoded into the `kubevirt.io/api` Go types for rendering, because a field newer than the provider's build would then be refused or lost on re-serialization, which brings back the version skew D2 avoids. The ownership checks (FR-B4.2) read it as unstructured data too. KubeVirt's schema validates the result at apply time (D3).
 - **FR-B1.3** The disk enum values are taken from KubeVirt v1.10's `DiskTarget` and `DriverCache`/`DriverIO` constants. Verify them against `kubevirt.io/api` during implementation.
 
 ### FR-B2 Ownership table
@@ -157,7 +159,7 @@ Paths are relative to `virtualMachineTemplate.spec`, which is a KubeVirt `Virtua
 | `runStrategy`, `running` | power | S | `vm-api.io` `spec.powerState`, and `KubeVirtMachine` `spec.runStrategy` for the "on" strategy |
 | `instancetype` | portable | S | `spec.instanceType.name` with `spec.instancetypeKind` |
 | `dataVolumeTemplates` | portable | S | `spec.bootDisk`, `spec.disks` |
-| `preference`, `updateVolumesStrategy`, all other VM-level fields | template | T | — |
+| `preference`, all other VM-level fields | template | T | — |
 | `template.metadata.labels`, `.annotations` with key prefix `vm-api.io/` or `infrastructure.kubevirt.vm-api.io/` | provider | S | — |
 | `template.metadata.labels`, `.annotations`, all other keys | template | T | (replaces `spec.templateAnnotations`) |
 | `template.spec.hostname` | portable | S | `spec.network.hostName` |
@@ -185,9 +187,19 @@ Paths are relative to `virtualMachineTemplate.spec`, which is a KubeVirt `Virtua
 | `template.spec.terminationGracePeriodSeconds` | template | T (default 180 when unset) | (replaces `spec.terminationGracePeriodSeconds`) |
 | `template.spec.tolerations`, `affinity`, `priorityClassName`, `evictionStrategy`, `domain.devices.gpus`, `hostDevices`, `filesystems`, probes, … | template | T | (some replace removed passthroughs, FR-B7) |
 | `KubeVirtMachine` `spec.disks[].name` not `boot` and not a portable disk name | — | X | — |
+| `template.spec.subdomain` | portable | S | `spec.network.hostName` (FQDN) |
+| `template.spec.dnsPolicy`, `dnsConfig` | portable | S (conservative: one DNS source; may be relaxed once tested) | `spec.network.nameservers`, `searchDomains` |
+| `template.spec.affinity`, `topologySpreadConstraints` | template | T (additive to the failure-domain `nodeSelector`; a contradiction leaves the VMI unschedulable, reported as `WaitingForCapacity`) | — |
+| `template.spec.serviceAccountName` | template | T (see K6: the pod identity, same trust model as a Pod) | — |
+| `template.spec.domain.cpu.maxSockets`, `domain.memory.maxGuest`, `domain.resources.requests.cpu`, `.limits.cpu` | portable | S | `spec.instanceType` |
+| `template.spec.domain.firmware.kernelBoot` | portable | S | `spec.bootDisk` |
+| `template.spec.utilityVolumes` (PVC-backed) | portable | S | `spec.disks` |
+| `updateVolumesStrategy` | portable | S (it migrates provider-owned volumes) | — |
+| `template.spec.domain.launchSecurity`, `architecture`, `domain.reservedOverhead` | template | T (KubeVirt validates combinations with the owned firmware leaves) | — |
+| owned leaves the provider leaves unset (for example `subdomain`) | — | — | A template `preference` may fill them: KubeVirt applies preferences only where the VM leaves a field unset. That is KubeVirt's own semantics, and it is documented, not refused. |
 
-- **FR-B2.1** `bootOrder` is owned on every disk and interface. The provider leaves it unset, so KubeVirt boots the first disk in list order, which is the boot disk (FR-B3.2). A template disk with a `bootOrder` would make KubeVirt skip unordered disks, so the boot disk might not boot.
-- **FR-B2.3** KubeVirt's instancetype rule still applies on top of this table, and the provider does not change it. When the portable VM is sized by `instanceType.name`, KubeVirt refuses:
+- **FR-B2.1** `bootOrder` is owned on every disk and interface. The provider keeps setting it as today: 1 on the boot disk, or, when the boot disk is blank, 2 on the boot disk and 1 on the first NIC (`render.go:renderDisks`, `intent.go`). Template disks and interfaces may not set it, so a template device cannot take over booting.
+- **FR-B2.3** KubeVirt's instancetype rule still applies on top of this table, and the provider does not change it. When the KubeVirt VM has an instancetype, from `instanceType.name` or from the DataSource's `default-instancetype` label (`render.go:renderSizing`), KubeVirt refuses:
   - any `domain.memory` field, and memory in `domain.resources`;
   - CPU requests and limits in `domain.resources`;
   - `cpu.model`, `dedicatedCPUPlacement`, `isolateEmulatorThread`, `numa` and `realtime`, if the instancetype also sets them.
@@ -197,7 +209,7 @@ Paths are relative to `virtualMachineTemplate.spec`, which is a KubeVirt `Virtua
 
 ### FR-B3 Render by overlay
 
-- **FR-B3.1** `renderVM` starts from the decoded template, deep-copied, and then **overlays** the owned leaves. It no longer builds the VM from scratch. For example, `renderFirmware` sets `features.smm`, and must not replace `d.Features` as it does today (`render.go`), which would drop the template's `hyperv` and `acpi`. The same applies to `Firmware`, `CPU` and `Memory`: set only the owned leaves.
+- **FR-B3.1** `renderVM` renders the owned leaves as today, converts them to unstructured data, and **overlays** them onto a deep copy of the unstructured template, leaf by leaf, with lists merged per FR-B3.2. It no longer builds the VM from scratch. For example, `renderFirmware` sets `features.smm`, and must not replace `d.Features` as it does today (`render.go`), which would drop the template's `hyperv` and `acpi`. The same applies to `Firmware`, `CPU` and `Memory`: set only the owned leaves.
 - **FR-B3.2** Lists. In the provider-owned atomic lists (`volumes`, `domain.devices.disks`), the portable items come first, in today's order: boot, data disks in portable order, then cloudinit. The template items follow in template order. `networks` and `interfaces` are provider-only.
 - **FR-B3.3** Maps (`labels`, `annotations`, `nodeSelector`): the union of template and owned keys. A collision on an owned key can't reach this step, because FR-B4 refuses it first.
 - **FR-B3.4** `spec.disks[]` and `spec.interfaces[]` overrides are applied to the portable items after the overlay.
@@ -207,6 +219,7 @@ Paths are relative to `virtualMachineTemplate.spec`, which is a KubeVirt `Virtua
 
 - **FR-B4.1 Admission (S rows).** Add a ValidatingAdmissionPolicy `vm-api-provider-kubevirt-template-ownership` to `config/policy/`.
   - **Scope:** `CREATE` and `UPDATE` on `kubevirtmachines`, with `failurePolicy: Fail`.
+  - **Ratcheting:** on UPDATE, the rules run only when `spec.virtualMachineTemplate` changed (`oldObject.spec.virtualMachineTemplate != object.spec.virtualMachineTemplate`), and the provider's and the core's service accounts are exempt. Otherwise an object admitted before the policy existed (FR-B4.2) could not get its finalizer removed or its owner reference added, both of which are main-resource UPDATEs, and so could be neither adopted nor deleted.
   - **Variables:** a `vmi` variable guarding every `has()` step, as in the §9 probe.
   - **Messages:** each S row in its own validation, with a message of the form `"<path> is owned by the vm-api.io VirtualMachine; use <field> instead"`.
   - **Malformed types:** a malformed value, for example `volumes` given as a string, makes the expression error, and `failurePolicy: Fail` turns that into a denial. That was measured, so the policy needs no type checks of its own.
@@ -219,6 +232,7 @@ Paths are relative to `virtualMachineTemplate.spec`, which is a KubeVirt `Virtua
 
 ### FR-B5 Separate power apply
 
+- **FR-B5.0** No power apply or power subresource call is ever made on a VM the machine does not control (`metav1.IsControlledBy`). A `NameConflict` on the VM itself therefore still freezes power. Only blocking issues elsewhere stop freezing it.
 - **FR-B5.1** There are two SSA field managers, both running as the provider's service account and both applying with `ForceOwnership`:
   - `vm-api-provider-kubevirt` (spec) applies everything **except** `spec.runStrategy`;
   - `vm-api-provider-kubevirt-power` applies **only** `spec.runStrategy`.
@@ -292,7 +306,7 @@ The probes ran on the e2e kind cluster (Kubernetes v1.34.11, KubeVirt v1.10) on 
 | A ValidatingAdmissionPolicy can, with leaf precision | **Measured** | Real nesting (`spec.virtualMachineTemplate.spec.template.spec…`), dry-run creates. Allowed: `{}`, `cpu.model` + `dedicatedCpuPlacement`, and a `configMap` volume named `cfg`. Refused: `cpu.cores`, a volume named `disk-a`, a PVC volume, and `runStrategy`. |
 | A malformed type is refused | **Measured** | `volumes: "notalist"` made the expression error, and the request was denied under `failurePolicy: Fail`. |
 | SSA on a `kubevirt.io` VM rejects unknown fields in every `fieldValidation` mode | **Measured** | `kubectl apply --server-side --dry-run=server --validate={strict,warn,ignore}` with `autoattachSerialConsle`: all three failed with `field not declared in schema`. |
-| Sizes: `template.spec` ≈133 KB per version (v1 and v1alpha3); KubeVirt VM CRD 374 KB; our CRD 27.5 KB | **Measured** | Compact JSON of the live CRDs, from `kubectl get crd -o json`. |
+| Sizes: `VirtualMachineSpec` ≈161 KB and `template.spec` ≈133 KB per version (v1 and v1alpha3); KubeVirt VM CRD 374 KB; our CRD schema ≈12 KB (27.5 KB as a stored object, including its last-applied annotation) | **Measured** | Compact JSON of the live CRDs, from `kubectl get crd -o json`. |
 | A typed embed fits once, but two served versions exceed 256 KiB | **Derived** | From the sizes. 256 KiB is the annotation size limit that client-side `kubectl apply` writes. |
 | KubeVirt refuses instancetype/VM-spec conflicts, synchronously when it can and asynchronously otherwise | **Source** | `pkg/instancetype/webhooks/vm/admitter.go` (`ApplyToVM` returns conflicts as status causes, and admits when the instancetype can't be found) and `pkg/instancetype/controller/vm/controller.go:256`, at KubeVirt `f9f998835d`. |
 | The two-manager `runStrategy` hand-off keeps the field | **Unverified** | K1 |
@@ -305,7 +319,7 @@ The probes ran on the e2e kind cluster (Kubernetes v1.34.11, KubeVirt v1.10) on 
 |---|---|
 | Keep curated fields only | Always incomplete, always behind KubeVirt. This is the status quo being fixed. |
 | A JSON or strategic-merge patch overlay on the rendered VM | It can modify owned paths unless every patch is evaluated against the rendered result, and it is hard to review. SSA's atomic KubeVirt lists also make list patches all-or-nothing. |
-| A typed embedded schema | Size, skew, and `required: [template]` (D2). Its benefit, `kubectl explain` and schema errors at admission, is partly recovered by FR-B1.2 and FR-B4.3, though asynchronously. |
+| A typed embedded schema | Size, skew, and `required: [template]` (D2). Its benefit, `kubectl explain` and schema errors at admission, is partly recovered by FR-B4.3, though asynchronously. |
 | Portable values silently override template values | Breaks the "never silently drop" rule that VM API already applies to `UnsupportedByProvider`. A user who wrote `cores: 4` would get something else without being told. |
 | A webhook for ownership checks | A ValidatingAdmissionPolicy does the same with no server or certificates (D4). |
 | Merge template disks and NICs into portable items by name | A second, leaf-level allowlist schema inside atomic lists (D9). `spec.disks[]` and `spec.interfaces[]` cover the tuning knobs explicitly. |
@@ -319,4 +333,5 @@ The probes ran on the e2e kind cluster (Kubernetes v1.34.11, KubeVirt v1.10) on 
 | K3 | A KubeVirt release adds a VM field that overlaps a portable field (for example new sizing knobs). Until the table is updated, the template could set it. | The table is checked against KubeVirt's schema in CI: a test lists every leaf under `domain.cpu`, `domain.memory`, `domain.firmware`, `devices.disks` and `devices.interfaces` from the vendored `kubevirt.io/api`, and fails on any leaf that is not classified. Bumping `kubevirt.io/api` then forces a decision. |
 | K4 | Users lose `kubectl explain` for the template. | The documentation links KubeVirt's API reference for the version that was tested. `kubectl explain virtualmachines.kubevirt.io.spec` works on the same cluster. |
 | K5 | Errors arrive asynchronously, so GitOps tools show a successful sync followed by a False condition. | That's normal Kubernetes behavior, and it already applies to every `UnsupportedByProvider` row. A dry-run webhook could be added later (D10). |
-| K6 | Template Secrets and ConfigMaps (`secret` and `configMap` volumes) are read by virt-launcher, not by the provider. A user could mount a Secret in the namespace that they cannot read themselves. | The same trust model as creating a Pod or a KubeVirt VM directly, both of which can mount any Secret in their namespace. The provider never reads these Secrets. Document it in architecture §10. The provider adds no extra Secret access. |
+| K6 | Template Secrets and ConfigMaps (`secret` and `configMap` volumes), and `serviceAccountName`, are used by virt-launcher, not by the provider. A user could mount a Secret in the namespace that they cannot read themselves. | The same trust model as creating a Pod or a KubeVirt VM directly, both of which can mount any Secret in their namespace. The provider never reads these Secrets. Document it in architecture §10. The provider adds no extra Secret access. |
+| K7 | Errors are reported in `UpToDate`, but the contract does not say which generic generation a provider's condition refers to, so the core can mirror a stale result under a new generation (architecture §13.1, R1). That affects every refusal this spec adds. | Out of scope here. It needs its own contract change in Part A of a follow-up spec: providers report the generic generation they acted on, and the core reports `Unknown` until it catches up. |
