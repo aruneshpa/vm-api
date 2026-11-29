@@ -5,7 +5,7 @@
 | Spec ID | `002-kubevirtmachine-template` |
 | Status | Draft, for review. No code yet. |
 | Date | 2026-11-28 |
-| Builds on | [`001-kubevirt-provider`](../001-kubevirt-provider/spec.md) and the provider at commit `dbc4043` |
+| Builds on | [`001-kubevirt-provider`](../001-kubevirt-provider/spec.md) and the provider at commit `dbc4043`. Its architecture doc summarizes this spec in §16. |
 | Branch (this repo) | `feature/kubevirt-provider` |
 
 ## 1. Summary
@@ -18,7 +18,7 @@ This spec gives `KubeVirtMachine` a `spec.virtualMachineTemplate` that carries *
 - **Owned by the template.** Everything else under `VirtualMachineSpec`.
 - **Shared.** Maps and lists that both sides contribute to, for example labels and volumes. Collisions between them are refused.
 
-The rule is not specific to KubeVirt. VM Operator's VM class and per-VM settings overlap in the same way, and so do KubeVirt's own `instancetype` and `domain.cpu`. KubeVirt refuses those with `"VM field(s) %s conflicts with selected instance type"` (`pkg/instancetype/conflict/conflicts.go:29`). So the rule goes into the **VM API provider contract** (Part A), and each provider declares only its own ownership table (Part B).
+The rule is not specific to KubeVirt. VM Operator has a VM class alongside per-VM settings, so the same question arises there (its exact fields were not checked for this spec). KubeVirt's own `instancetype` and `domain.cpu` overlap in the same way. KubeVirt refuses those with `"VM field(s) %s conflicts with selected instance type"` (`pkg/instancetype/conflict/conflicts.go:29`). So the rule goes into the **VM API provider contract** (Part A), and each provider declares only its own ownership table (Part B).
 
 There are two parts:
 
@@ -167,9 +167,9 @@ Paths are relative to `virtualMachineTemplate.spec`, which is a KubeVirt `Virtua
 | `template.spec.nodeSelector[<failureDomainTopologyKey>]` | portable | S (the key comes from the `KubeVirtMachine` itself) | `spec.failureDomain` |
 | `template.spec.nodeSelector`, other keys | template | T | — |
 | `template.spec.domain.cpu.sockets`, `.cores`, `.threads` | portable | S (D6) | `spec.instanceType` |
-| `template.spec.domain.cpu.*`, all other leaves (`model`, `dedicatedCpuPlacement`, `numa`, `features`, `isolateEmulatorThread`, …) | template | T | — |
+| `template.spec.domain.cpu.*`, all other leaves (`model`, `dedicatedCpuPlacement`, `numa`, `features`, `isolateEmulatorThread`, `realtime`, …) | template | T, with a caveat (FR-B2.3) | — |
 | `template.spec.domain.memory.guest`; `domain.resources.requests.memory`, `.limits.memory` | portable | S (D6) | `spec.instanceType` |
-| `template.spec.domain.memory.*`, all other leaves (`hugepages`, `maxGuest`); `domain.resources`, other keys | template | T | — |
+| `template.spec.domain.memory.*`, all other leaves (`hugepages`, `maxGuest`); `domain.resources`, other keys | template | T, with a caveat (FR-B2.3) | — |
 | `template.spec.domain.firmware.bootloader` | portable | S (D6) | `spec.firmware` |
 | `template.spec.domain.firmware.*`, all other leaves (`serial`, `uuid`, `kernelBoot`, …) | template | T | — |
 | `template.spec.domain.features.smm` | portable | S (D6) | `spec.firmware.secureBoot` |
@@ -187,6 +187,12 @@ Paths are relative to `virtualMachineTemplate.spec`, which is a KubeVirt `Virtua
 | `KubeVirtMachine` `spec.disks[].name` not `boot` and not a portable disk name | — | X | — |
 
 - **FR-B2.1** `bootOrder` is owned on every disk and interface. The provider leaves it unset, so KubeVirt boots the first disk in list order, which is the boot disk (FR-B3.2). A template disk with a `bootOrder` would make KubeVirt skip unordered disks, so the boot disk might not boot.
+- **FR-B2.3** KubeVirt's instancetype rule still applies on top of this table, and the provider does not change it. When the portable VM is sized by `instanceType.name`, KubeVirt refuses:
+  - any `domain.memory` field, and memory in `domain.resources`;
+  - CPU requests and limits in `domain.resources`;
+  - `cpu.model`, `dedicatedCPUPlacement`, `isolateEmulatorThread`, `numa` and `realtime`, if the instancetype also sets them.
+
+  Source: `pkg/instancetype/apply/cpu.go` and `memory.go`, at KubeVirt `f9f998835d`. These refusals arrive as virt-api errors and are reported through FR-B4.3. The provider does not duplicate them in the policy, because which fields conflict depends on the instancetype's contents. The user guide states the rule: with a named instancetype, set these through the instancetype or preference.
 - **FR-B2.2** The table becomes the first section of a new `docs/ownership.md`, and the architecture doc's §5.1 links to it. A unit test parses that table and checks each S row against the policy file and against the controller's check list. This follows the pattern of 001's SC-6.
 
 ### FR-B3 Render by overlay
@@ -224,8 +230,9 @@ Paths are relative to `virtualMachineTemplate.spec`, which is a KubeVirt `Virtua
   3. The spec manager then applies without `runStrategy`, but only after the VM's `managedFields` show the power manager owning `f:runStrategy`. Until then the spec manager keeps including it.
 
   This handles VMs created by today's single manager. Once a field has another owner, removing it from one manager's apply leaves it in place; when the removing manager is the sole owner, the field is deleted. **This hand-off must be verified in envtest before it is relied on** (§11, K1).
-- **FR-B5.3** What power does while something is blocking. Power off always applies. Power on is refused while a `DiskLost` issue exists, because the replaced PVC would boot. In that case `powerState` stays as it is, and `UpToDate` shows `DiskLost`.
-- **FR-B5.4** This is a behavior change for today's blocking reasons (`Unauthorized`, `InvalidConfiguration`, `ReferenceNotFound`, `NameConflict`): on an existing VM, they no longer freeze power. Record it in `docs/findings.md` as F23, and add an envtest: a bad portable static prefix makes `UpToDate=False/InvalidConfiguration`, and `PoweredOff` still yields `Halted`.
+- **FR-B5.3** What power does while something is blocking. Power off always applies. Power on (a start, or an unpause, FR-B5.4) is refused while a `DiskLost` issue exists, because the replaced PVC would boot. In that case `powerState` stays as it is, and `UpToDate` shows `DiskLost`.
+- **FR-B5.4** The stop, pause and unpause subresource calls (`powerBeforeApply`, `powerAfterApply`) move outside the blocked path with the power apply. Today they sit inside the same `if !blocked` block as the spec apply (`controller.go`). The `DiskLost` rule of FR-B5.3 also covers unpause. That is a conservative choice: whether resuming a guest whose PVC was replaced out of band is safe has not been tested. Add an envtest: a VM blocked by `InvalidConfiguration` still hard-stops (`PoweredOff` with `powerOffMode: Hard`) and still pauses (`Suspended`).
+- **FR-B5.5** This is a behavior change for today's blocking reasons (`Unauthorized`, `InvalidConfiguration`, `ReferenceNotFound`, `NameConflict`): on an existing VM, they no longer freeze power. Record it in `docs/findings.md` as F23, and add an envtest: a bad portable static prefix makes `UpToDate=False/InvalidConfiguration`, and `PoweredOff` still yields `Halted`.
 
 ### FR-B6 Status
 
@@ -266,7 +273,7 @@ The removal and the new field touch these files, and every one must change in th
 - **envtest:**
   - US3 and US6: the policy is not installed, because envtest doesn't load `config/policy`.
   - The two-manager hand-off from a VM created by the single-manager code (K1).
-  - FR-B5.3 and FR-B5.4.
+  - FR-B5.3, FR-B5.4 and FR-B5.5.
 - **e2e:**
   - US1, asserting `cpu.model` and the configMap disk inside the guest;
   - US2 against the real policy, one case per class of S row;
