@@ -5,7 +5,7 @@
 | Spec ID | `002-kubevirtmachine-template` |
 | Status | Draft, for review. No code yet. |
 | Date | 2026-11-28 |
-| Builds on | [`001-kubevirt-provider`](../001-kubevirt-provider/spec.md) and the provider at commit `dbc4043`. Its architecture doc summarizes this spec in §16. |
+| Builds on | [`001-kubevirt-provider`](../001-kubevirt-provider/spec.md) and the provider at commit `5321a06`. Its architecture doc summarizes this spec in §16. |
 | Branch (this repo) | `feature/kubevirt-provider` |
 
 ## 1. Summary

@@ -2,7 +2,7 @@
 
 > **Status (2026-11-20):** implemented.
 >
-> - **Phases 0–1:** in this repo, commits `3beff36`, `f4d279d` and `c0afc8e`.
+> - **Phases 0–1:** in this repo, commits `6135a9e`, `bcfbc60` and `8b23074`.
 > - **Phases 2–5:** in the sibling repo `vm-api-provider-kubevirt`.
 > - **Results:** the real-guest e2e passes on kind and Podman, arm64 under emulation.
 > - **Findings:** discoveries made during implementation are recorded in that repo's `docs/findings.md` (F1–F18).
