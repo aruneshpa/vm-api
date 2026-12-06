@@ -26,8 +26,12 @@ package v1alpha1
 // Azure draws a distinction this enum cannot express at all, between a stopped
 // instance that still holds its allocation and one that has been deallocated.
 //
-// A provider that cannot honor Suspended reports that through the UpToDate
-// condition with reason UnsupportedByProvider. It does not reject the write:
+// A provider whose machines can be suspended declares it with the label
+// vm-api.io/supports-suspend: "true" on the CRD of its provider kind. A provider
+// that declares support but cannot suspend a particular machine reports that
+// through the UpToDate condition with reason PowerStateUnsupported, never with
+// the general UnsupportedByProvider, so that a consumer can tell a power
+// refusal from an unrelated unsupported field. It does not reject the write:
 // the generic API server cannot evaluate provider-dependent validity without
 // knowing which provider will service the object, and on EC2 the answer depends
 // on a field of the provider object that the portable object's webhook cannot
@@ -174,6 +178,130 @@ const (
 	// reason that does not fall into the categories above. The condition
 	// message carries the platform's own error.
 	VirtualMachineReasonProviderError = "ProviderError"
+
+	// VirtualMachineReasonPowerStateUnsupported indicates the provider cannot
+	// put this machine into the requested power state, typically Suspended, even
+	// though its kind declares suspend support: for example an EC2 instance
+	// that was not created with hibernation configured.
+	//
+	// It outranks every other non-blocking UpToDate reason, because the core
+	// mirrors a single reason and a power refusal must not be hidden behind an
+	// unrelated unsupported field. Warm pools and claims fall back on it.
+	VirtualMachineReasonPowerStateUnsupported = "PowerStateUnsupported"
+)
+
+// Labels, annotations, and finalizers used by warm pools, claims, and the
+// shared stamping machinery. Every key is under the reserved vm-api.io/ prefix.
+const (
+	// LabelWarmPool names the pool that owns an unclaimed member.
+	LabelWarmPool = "vm-api.io/warm-pool"
+
+	// LabelWarmPoolTemplateHash is the hash of the pool template a member was
+	// stamped from.
+	LabelWarmPoolTemplateHash = "vm-api.io/warm-pool-template-hash"
+
+	// LabelClaim names the claim that owns a machine, and labels the claim's
+	// activity Lease.
+	LabelClaim = "vm-api.io/claim"
+
+	// AnnotationStampedFrom records "<group>/<kind>/<name>" of the provider
+	// template a VirtualMachine was stamped from.
+	AnnotationStampedFrom = "vm-api.io/stamped-from"
+
+	// AnnotationClonedFromGroupKind and AnnotationClonedFromName record the
+	// template a provider object was cloned from.
+	AnnotationClonedFromGroupKind = "vm-api.io/cloned-from-group-kind"
+	AnnotationClonedFromName      = "vm-api.io/cloned-from-name"
+
+	// AnnotationInfrastructureCreated is written onto a stamped VirtualMachine
+	// once its provider object exists, to trigger the core's adoption at once.
+	AnnotationInfrastructureCreated = "vm-api.io/infrastructure-created"
+
+	// AnnotationSuspendFallback records, on a claimed machine, that a suspend
+	// fallback was taken: PowerOff or None.
+	AnnotationSuspendFallback = "vm-api.io/suspend-fallback"
+
+	// AnnotationSuspendedBy, on a claim, records that the idle timeout, not the
+	// consumer, set operatingMode Suspended. It is for reporting only.
+	AnnotationSuspendedBy = "vm-api.io/suspended-by"
+
+	// AnnotationColdStartName is a claim's write-ahead name for a cold start.
+	AnnotationColdStartName = "vm-api.io/cold-start-name"
+
+	// AnnotationVirtualMachine is the provider object's backlink to its
+	// generic VirtualMachine.
+	AnnotationVirtualMachine = "vm-api.io/virtual-machine"
+
+	// LabelContractVersion, on a CRD, marks a provider kind that implements
+	// this contract version. Only kinds carrying it may be stamped.
+	LabelContractVersion = "vm-api.io/v1alpha1"
+
+	// LabelProviderTemplate, on a CRD, marks a provider template kind.
+	LabelProviderTemplate = "vm-api.io/provider-template"
+
+	// LabelSupportsSuspend, on a provider kind's CRD, declares that the
+	// provider honors powerState Suspended.
+	LabelSupportsSuspend = "vm-api.io/supports-suspend"
+
+	// AnnotationStampedKind, on a template CRD, overrides the stamped kind,
+	// which otherwise is the template kind without its "Template" suffix.
+	AnnotationStampedKind = "vm-api.io/stamped-kind"
+
+	// FinalizerClaimProtection keeps a claim until its machine is gone.
+	FinalizerClaimProtection = "vm-api.io/claim-protection"
+)
+
+// Warm pool and claim condition types.
+const (
+	// WarmPoolConditionReady is True when every unclaimed member is ready for
+	// a claim.
+	WarmPoolConditionReady = "Ready"
+	// WarmPoolConditionTemplateResolved reports whether the pool's provider
+	// template resolves and is allowed.
+	WarmPoolConditionTemplateResolved = "TemplateResolved"
+	// WarmPoolConditionSuspendSupported reports whether members can be
+	// suspended.
+	WarmPoolConditionSuspendSupported = "SuspendSupported"
+	// WarmPoolConditionReplicaFailure is True while creating or deleting
+	// members fails.
+	WarmPoolConditionReplicaFailure = "ReplicaFailure"
+
+	// ClaimConditionBound reports whether the claim owns a machine.
+	ClaimConditionBound = "Bound"
+	// ClaimConditionReady is True when the machine is running and reachable.
+	ClaimConditionReady = "Ready"
+	// ClaimConditionSuspended is True when the machine is suspended, or was
+	// powered off in its place.
+	ClaimConditionSuspended = "Suspended"
+)
+
+// Warm pool and claim condition reasons.
+const (
+	ReasonTemplateNotFound       = "TemplateNotFound"
+	ReasonTemplateKindNotAllowed = "TemplateKindNotAllowed"
+	ReasonTemplateInvalid        = "TemplateInvalid"
+	ReasonResolved               = "Resolved"
+	ReasonNotDeclared            = "NotDeclared"
+	ReasonDeclared               = "Declared"
+	ReasonMembersReady           = "MembersReady"
+	ReasonMembersNotReady        = "MembersNotReady"
+
+	ReasonWarm          = "Warm"
+	ReasonColdStart     = "ColdStart"
+	ReasonPoolExhausted = "PoolExhausted"
+	ReasonPoolNotFound  = "PoolNotFound"
+
+	ReasonRunning            = "Running"
+	ReasonResuming           = "Resuming"
+	ReasonSuspended          = "Suspended"
+	ReasonVirtualMachineLost = "VirtualMachineLost"
+	ReasonExpired            = "Expired"
+
+	ReasonRequested          = "Requested"
+	ReasonIdleTimeout        = "IdleTimeout"
+	ReasonFellBackToPowerOff = "FellBackToPowerOff"
+	ReasonSuspendLost        = "SuspendLost"
+	ReasonNotSuspended       = "NotSuspended"
 )
 
 // ObjectReference references another object in the same namespace, by group,

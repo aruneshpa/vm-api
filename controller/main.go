@@ -2,12 +2,14 @@
 // The term “Broadcom” refers to Broadcom Inc. and/or its subsidiaries.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command controller runs the provider-agnostic VM API core reconciler.
+// Command controller runs the provider-agnostic VM API core controllers: the
+// VirtualMachine reconciler, warm pools, and claims.
 package main
 
 import (
 	"flag"
 	"os"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -16,7 +18,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	vmv1alpha1 "github.com/vm-api/vm-api/api/v1alpha1"
-	"github.com/vm-api/vm-api/controller/controllers/virtualmachine"
+	"github.com/vm-api/vm-api/controller/controllers"
 )
 
 func main() {
@@ -24,6 +26,16 @@ func main() {
 	var probeAddr string
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. \"0\" disables it.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
+	var leaderElect bool
+	var leaderElectionID string
+	var opts controllers.Options
+	flag.BoolVar(&leaderElect, "leader-elect", false,
+		"Use leader election. Required when running more than one replica: the warm pool and claim controllers assume a single active host.")
+	flag.StringVar(&leaderElectionID, "leader-election-id", "vm-api-controller.vm-api.io", "The leader election Lease name.")
+	flag.DurationVar(&opts.WarmClaimGracePeriod, "warm-claim-grace-period", 2*time.Second,
+		"How long an unbound claim waits for a warm member before it cold-starts one.")
+	flag.IntVar(&opts.MaxConcurrentReconciles, "max-concurrent-reconciles", 10,
+		"Concurrent reconciles of the warm pool and claim controllers.")
 	flag.Parse()
 
 	log := ctrl.Log.WithName("vm-api-controller")
@@ -42,6 +54,8 @@ func main() {
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		HealthProbeBindAddress: probeAddr,
+		LeaderElection:         leaderElect,
+		LeaderElectionID:       leaderElectionID,
 		Metrics: metricsserver.Options{
 			BindAddress: metricsAddr,
 		},
@@ -51,8 +65,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := virtualmachine.AddToManager(mgr); err != nil {
-		log.Error(err, "unable to create controller", "controller", "VirtualMachine")
+	if err := controllers.AddAll(mgr, opts); err != nil {
+		log.Error(err, "unable to create controllers")
 		os.Exit(1)
 	}
 

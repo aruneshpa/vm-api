@@ -105,6 +105,9 @@ generate-manifests: ## Generate manifests e.g. CRD
 		crd:crdVersions=v1 \
 		output:crd:dir=$(CRD_ROOT) \
 		output:none
+	@# Remove VirtualMachineSpec's transition rules from the warm pool's inline
+	@# template, which must stay editable (spec 004 FR-1.4).
+	cd controller && go run ./hack/crdstrip $(CRD_ROOT)/vm-api.io_virtualmachinewarmpools.yaml
 
 ## --------------------------------------
 ## Modules

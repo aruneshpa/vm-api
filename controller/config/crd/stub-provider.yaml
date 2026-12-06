@@ -10,6 +10,11 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   name: stubvirtualmachines.infrastructure.stub.vm-api.io
+  labels:
+    # The contract-version label marks a kind that warm pools may stamp; the
+    # capability label declares that the stub honors powerState Suspended.
+    vm-api.io/v1alpha1: v1alpha1
+    vm-api.io/supports-suspend: "true"
 spec:
   group: infrastructure.stub.vm-api.io
   names:

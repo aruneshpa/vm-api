@@ -1,0 +1,273 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: virtualmachineclaims.vm-api.io
+spec:
+  group: vm-api.io
+  names:
+    categories:
+    - vm-api
+    kind: VirtualMachineClaim
+    listKind: VirtualMachineClaimList
+    plural: virtualmachineclaims
+    shortNames:
+    - vmclaim
+    singular: virtualmachineclaim
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.poolRef.name
+      name: Pool
+      type: string
+    - jsonPath: .spec.operatingMode
+      name: Mode
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.virtualMachineName
+      name: VM
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          VirtualMachineClaim takes one virtual machine from a VirtualMachineWarmPool
+          and owns it from then on. Its spec.operatingMode suspends and resumes that
+          machine.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: VirtualMachineClaimSpec is the desired state of a claim.
+            properties:
+              idle:
+                description: Idle configures automatic suspend after inactivity.
+                properties:
+                  timeout:
+                    description: |-
+                      Timeout is how long after the claim's activity Lease was last renewed
+                      the machine is suspended. The consumer renews the Lease named in
+                      status.leaseName while it uses the machine.
+                    type: string
+                required:
+                - timeout
+                type: object
+                x-kubernetes-validations:
+                - message: idle.timeout must be a duration of at least 10s
+                  rule: size(self.timeout) <= 32 && duration(self.timeout) >= duration('10s')
+              lifecycle:
+                description: Lifecycle bounds the claim's lifetime.
+                properties:
+                  shutdownPolicy:
+                    default: Delete
+                    description: ShutdownPolicy says what happens at ShutdownTime.
+                    enum:
+                    - Delete
+                    - Retain
+                    type: string
+                  shutdownTime:
+                    description: ShutdownTime is when the claim expires.
+                    format: date-time
+                    type: string
+                type: object
+              operatingMode:
+                default: Running
+                description: |-
+                  OperatingMode is the desired mode of the claimed machine. Set it to
+                  Suspended to suspend the machine and to Running to resume it.
+
+                  The idle timeout, when configured, also writes this field. A consumer
+                  that applies this object declaratively should therefore leave
+                  operatingMode out of its manifest and change it only by patch, or a
+                  re-apply resumes every machine the timeout suspended.
+                enum:
+                - Running
+                - Suspended
+                type: string
+              poolRef:
+                description: PoolRef names the pool the machine is taken from.
+                properties:
+                  name:
+                    description: Name is the pool's name.
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: poolRef is immutable
+                  rule: self == oldSelf
+              suspendFallback:
+                default: PowerOff
+                description: |-
+                  SuspendFallback says what to do when the provider cannot suspend the
+                  machine.
+                enum:
+                - PowerOff
+                - None
+                type: string
+            required:
+            - poolRef
+            type: object
+          status:
+            description: VirtualMachineClaimStatus is the observed state of a claim.
+            properties:
+              addresses:
+                description: |-
+                  Addresses are the claimed machine's observed addresses, refreshed after
+                  every resume.
+                items:
+                  description: VirtualMachineAddress is an observed network address
+                    for a virtual machine.
+                  properties:
+                    address:
+                      description: Address is the IP address or DNS name.
+                      minLength: 1
+                      type: string
+                    interface:
+                      description: |-
+                        Interface names the entry in spec.network.interfaces this address belongs
+                        to, where the provider can attribute it. Empty when the provider reports
+                        addresses without per-interface attribution.
+                      type: string
+                    type:
+                      description: Type describes the reachability scope of this address.
+                      enum:
+                      - InternalIP
+                      - ExternalIP
+                      - InternalDNS
+                      - ExternalDNS
+                      type: string
+                  required:
+                  - address
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              conditions:
+                description: Conditions are Bound, Ready, and Suspended.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              lastResumeTime:
+                description: |-
+                  LastResumeTime is when the machine was last observed running after a
+                  resume.
+                format: date-time
+                type: string
+              lastSuspendTime:
+                description: LastSuspendTime is when the machine was last observed
+                  suspended.
+                format: date-time
+                type: string
+              leaseName:
+                description: |-
+                  LeaseName is the coordination.k8s.io Lease the consumer renews to show
+                  activity.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the spec generation most recently
+                  reconciled.
+                format: int64
+                type: integer
+              phase:
+                description: Phase summarizes the conditions. See ClaimPhase.
+                type: string
+              virtualMachineName:
+                description: VirtualMachineName is the claimed VirtualMachine, set
+                  once at bind.
+                type: string
+            type: object
+        type: object
+        x-kubernetes-validations:
+        - message: a claim name must be at most 63 characters, because it is used
+            as a label value
+          rule: size(self.metadata.name) <= 63
+        - message: status.virtualMachineName is set once, at bind
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.virtualMachineName) ||
+            (has(self.status) && has(self.status.virtualMachineName) && self.status.virtualMachineName
+            == oldSelf.status.virtualMachineName)'
+    served: true
+    storage: true
+    subresources:
+      status: {}
