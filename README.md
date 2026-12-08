@@ -6,6 +6,8 @@ VM API provides a provider-neutral Kubernetes API for managing virtual machines 
 A `VirtualMachine` describes compute, storage, networking, guest bootstrap, and desired power state. Its `spec.infrastructureRef` identifies a provider-owned resource. The generic controller observes that resource through a shared status contract without importing provider-specific Go types.
 
 ## Capabilities
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Faruneshpa%2Fvm-api.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2Faruneshpa%2Fvm-api?ref=badge_shield)
+
 
 - Declarative VM configuration through Kubernetes custom resources.
 - Provider integration through an infrastructure reference and a shared status contract.
@@ -115,3 +117,7 @@ modules do not inherit dependency `replace` directives.
 - **Conformance:** a shared conformance suite and explicit provider version compatibility are roadmap items.
 
 The API module keeps its dependency floor low to support a broad range of provider implementations. Evaluate dependency upgrades against provider compatibility rather than coupling them to an individual provider's toolchain.
+
+
+## License
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Faruneshpa%2Fvm-api.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2Faruneshpa%2Fvm-api?ref=badge_large)
