@@ -296,6 +296,7 @@ const (
 	ReasonSuspended          = "Suspended"
 	ReasonVirtualMachineLost = "VirtualMachineLost"
 	ReasonExpired            = "Expired"
+	ReasonReleasing          = "Releasing"
 
 	ReasonRequested          = "Requested"
 	ReasonIdleTimeout        = "IdleTimeout"

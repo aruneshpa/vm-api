@@ -109,6 +109,8 @@ const (
 )
 
 // VirtualMachineWarmPoolSpec is the desired state of a warm pool.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.maxMemberAge) || (size(self.maxMemberAge) <= 32 && duration(self.maxMemberAge) >= duration('10m'))",message="maxMemberAge must be at least 10m: a shorter age would replace members before they could be claimed"
 type VirtualMachineWarmPoolSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=1
@@ -149,6 +151,19 @@ type VirtualMachineWarmPoolSpec struct {
 	// stay not ready after having been ready, before it is replaced. Size it
 	// above the slowest image import on the platform.
 	MemberReadyTimeout *metav1.Duration `json:"memberReadyTimeout,omitempty"`
+
+	// +optional
+
+	// MaxMemberAge bounds how long an unclaimed member may wait in the pool,
+	// counted from its creation. A member past it is replaced make-before-
+	// break: the pool stamps a fresh member first, and deletes the aged one
+	// only once the pool again has Replicas fresh members ready for a claim.
+	// Until then the aged member stays claimable, ranked like a stale one.
+	//
+	// It bounds staleness the template hash cannot see, such as a boot
+	// image source that now resolves to a newer, patched image. Claimed
+	// machines are never touched. Unset means members never age out.
+	MaxMemberAge *metav1.Duration `json:"maxMemberAge,omitempty"`
 }
 
 // VirtualMachineWarmPoolStatus is the observed state of a warm pool.

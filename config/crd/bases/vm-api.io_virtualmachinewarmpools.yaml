@@ -74,6 +74,18 @@ spec:
                 - Allowed
                 - Disallowed
                 type: string
+              maxMemberAge:
+                description: |-
+                  MaxMemberAge bounds how long an unclaimed member may wait in the pool,
+                  counted from its creation. A member past it is replaced make-before-
+                  break: the pool stamps a fresh member first, and deletes the aged one
+                  only once the pool again has Replicas fresh members ready for a claim.
+                  Until then the aged member stays claimable, ranked like a stale one.
+
+                  It bounds staleness the template hash cannot see, such as a boot
+                  image source that now resolves to a newer, patched image. Claimed
+                  machines are never touched. Unset means members never age out.
+                type: string
               memberReadyTimeout:
                 default: 30m
                 description: |-
@@ -947,6 +959,11 @@ spec:
             required:
             - template
             type: object
+            x-kubernetes-validations:
+            - message: 'maxMemberAge must be at least 10m: a shorter age would replace
+                members before they could be claimed'
+              rule: '!has(self.maxMemberAge) || (size(self.maxMemberAge) <= 32 &&
+                duration(self.maxMemberAge) >= duration(''10m''))'
           status:
             description: VirtualMachineWarmPoolStatus is the observed state of a warm
               pool.

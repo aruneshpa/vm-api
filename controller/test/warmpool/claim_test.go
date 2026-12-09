@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	vmv1alpha1 "github.com/vm-api/vm-api/api/v1alpha1"
 )
@@ -310,6 +311,40 @@ var _ = Describe("VirtualMachineClaim", func() {
 		Eventually(func(g Gomega) {
 			err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &vmv1alpha1.VirtualMachine{})
 			g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, keyOf(c), &vmv1alpha1.VirtualMachineClaim{}))).To(BeTrue())
+		}).Should(Succeed())
+	})
+
+	It("reports Releasing while its machine is torn down", func() {
+		readyPool("p", "StubVirtualMachineTemplate", 1, nil)
+		c := newClaim(ns, "c", "p", nil)
+		Expect(k8sClient.Create(ctx, c)).To(Succeed())
+		var vm *vmv1alpha1.VirtualMachine
+		Eventually(func(g Gomega) {
+			g.Expect(getClaim(g, ctx, c).Status.Phase).To(Equal(vmv1alpha1.ClaimPhaseRunning))
+			vm = boundVM(g, ctx, c)
+		}).Should(Succeed())
+		// Hold the machine, so the release window stays open long enough to see.
+		Eventually(func(g Gomega) {
+			cur := &vmv1alpha1.VirtualMachine{}
+			g.Expect(k8sClient.Get(ctx, keyOf(vm), cur)).To(Succeed())
+			controllerutil.AddFinalizer(cur, "test.vm-api.io/hold")
+			g.Expect(k8sClient.Update(ctx, cur)).To(Succeed())
+		}).Should(Succeed())
+		Expect(k8sClient.Delete(ctx, c)).To(Succeed())
+		Eventually(func(g Gomega) {
+			cur := getClaim(g, ctx, c)
+			g.Expect(cur.Status.Phase).To(Equal(vmv1alpha1.ClaimPhaseReleasing))
+			g.Expect(condition(cur.Status.Conditions, vmv1alpha1.ClaimConditionReady).Reason).To(Equal(vmv1alpha1.ReasonReleasing))
+			g.Expect(cur.Status.Addresses).To(BeEmpty())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			cur := &vmv1alpha1.VirtualMachine{}
+			g.Expect(k8sClient.Get(ctx, keyOf(vm), cur)).To(Succeed())
+			controllerutil.RemoveFinalizer(cur, "test.vm-api.io/hold")
+			g.Expect(k8sClient.Update(ctx, cur)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
 			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, keyOf(c), &vmv1alpha1.VirtualMachineClaim{}))).To(BeTrue())
 		}).Should(Succeed())
 	})

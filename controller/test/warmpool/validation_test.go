@@ -94,6 +94,23 @@ var _ = Describe("Warm pool and claim admission", func() {
 		Expect(k8sClient.Create(ctx, newPool(strings.Repeat("p", 57), nil))).To(Succeed())
 	})
 
+	DescribeTable("bounds maxMemberAge from below",
+		func(age string, ok bool) {
+			pool := newPool("p-"+strings.ToLower(age), nil)
+			d := mustDuration(age)
+			pool.Spec.MaxMemberAge = &d
+			err := k8sClient.Create(ctx, pool)
+			if ok {
+				Expect(err).ToNot(HaveOccurred())
+			} else {
+				Expect(err).To(MatchError(ContainSubstring("maxMemberAge must be at least 10m")))
+			}
+		},
+		Entry("10m", "10m", true),
+		Entry("24h", "24h", true),
+		Entry("5m", "5m", false),
+	)
+
 	It("accepts edits to the template that a VirtualMachine would refuse (FR-1.4)", func() {
 		pool := newPool("p", nil)
 		Expect(k8sClient.Create(ctx, pool)).To(Succeed())

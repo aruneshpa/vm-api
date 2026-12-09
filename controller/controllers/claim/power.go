@@ -252,6 +252,8 @@ func phase(claim *vmv1alpha1.VirtualMachineClaim) vmv1alpha1.ClaimPhase {
 	ready := meta.FindStatusCondition(claim.Status.Conditions, vmv1alpha1.ClaimConditionReady)
 	susp := meta.FindStatusCondition(claim.Status.Conditions, vmv1alpha1.ClaimConditionSuspended)
 	switch {
+	case claim.DeletionTimestamp != nil:
+		return vmv1alpha1.ClaimPhaseReleasing
 	case ready != nil && ready.Reason == vmv1alpha1.ReasonExpired:
 		return vmv1alpha1.ClaimPhaseExpired
 	case ready != nil && ready.Reason == vmv1alpha1.ReasonVirtualMachineLost:

@@ -355,7 +355,7 @@ func (r *Reconciler) adopt(ctx context.Context, claim *vmv1alpha1.VirtualMachine
 	}
 
 	for len(candidates) > 0 {
-		vm, rest := r.pick(candidates, hash)
+		vm, rest := r.pick(pool, candidates, hash)
 		candidates = rest
 		if vm == nil {
 			return "", true, nil // every candidate left is reserved by another worker
@@ -383,7 +383,8 @@ func (r *Reconciler) adopt(ctx context.Context, claim *vmv1alpha1.VirtualMachine
 
 // pick reserves a random unreserved candidate of the best rank, and returns
 // it with the remaining candidates.
-func (r *Reconciler) pick(candidates []*vmv1alpha1.VirtualMachine, hash string) (*vmv1alpha1.VirtualMachine, []*vmv1alpha1.VirtualMachine) {
+func (r *Reconciler) pick(pool *vmv1alpha1.VirtualMachineWarmPool, candidates []*vmv1alpha1.VirtualMachine,
+	hash string) (*vmv1alpha1.VirtualMachine, []*vmv1alpha1.VirtualMachine) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
@@ -393,7 +394,7 @@ func (r *Reconciler) pick(candidates []*vmv1alpha1.VirtualMachine, hash string) 
 		if t, ok := r.reserved[vm.UID]; ok && now.Before(t) {
 			continue
 		}
-		rk := rank(vm, hash)
+		rk := rank(vm, hash, warmpool.Aged(pool, vm, now))
 		switch {
 		case best < 0 || rk < best:
 			best, top = rk, []int{i}
@@ -423,14 +424,18 @@ func (r *Reconciler) release(uid types.UID) {
 	}
 }
 
-// rank orders candidates: powered on before suspended, then current before
-// stale. Lower is better.
-func rank(vm *vmv1alpha1.VirtualMachine, hash string) int {
+// rank orders candidates: current template before stale (an aged member,
+// past the pool's maxMemberAge, counts as stale), then powered on before
+// suspended. Lower is better.
+func rank(vm *vmv1alpha1.VirtualMachine, hash string, aged bool) int {
 	rk := 0
-	if vm.Status.PowerState != vmv1alpha1.PowerStateOn {
+	// A current template outranks speed: under OnReplenish a template change
+	// is usually an image or security update, and a stale running member
+	// must not win over a current suspended one just to save a resume.
+	if aged || vm.Labels[vmv1alpha1.LabelWarmPoolTemplateHash] != hash {
 		rk += 2
 	}
-	if vm.Labels[vmv1alpha1.LabelWarmPoolTemplateHash] != hash {
+	if vm.Status.PowerState != vmv1alpha1.PowerStateOn {
 		rk++
 	}
 	return rk
@@ -592,6 +597,18 @@ func (r *Reconciler) expire(ctx context.Context, claim *vmv1alpha1.VirtualMachin
 func (r *Reconciler) finalize(ctx context.Context, claim *vmv1alpha1.VirtualMachineClaim) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(claim, vmv1alpha1.FinalizerClaimProtection) {
 		return ctrl.Result{}, nil
+	}
+	// Report Releasing first, so a consumer that issued credentials for this
+	// claim sees the release before the machine is gone, whoever deleted it.
+	if claim.Status.Phase != vmv1alpha1.ClaimPhaseReleasing {
+		base := claim.DeepCopy()
+		setCondition(claim, vmv1alpha1.ClaimConditionReady, metav1.ConditionFalse, vmv1alpha1.ReasonReleasing,
+			"the claim is being deleted; its machine is being torn down")
+		claim.Status.Phase = vmv1alpha1.ClaimPhaseReleasing
+		claim.Status.Addresses = nil
+		if err := r.Status().Patch(ctx, claim, client.MergeFrom(base)); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
 	}
 	gone, err := r.deleteMachines(ctx, claim)
 	if err != nil {

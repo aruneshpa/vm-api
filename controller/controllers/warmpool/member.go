@@ -5,6 +5,9 @@
 package warmpool
 
 import (
+	"math"
+	"time"
+
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -43,6 +46,20 @@ func ReadyForClaim(pool *vmv1alpha1.VirtualMachineWarmPool, vm *vmv1alpha1.Virtu
 		// PoweredOff (a lost suspend) or empty (still provisioning).
 		return false
 	}
+}
+
+// Aged reports whether an unclaimed member is past the pool's maxMemberAge.
+func Aged(pool *vmv1alpha1.VirtualMachineWarmPool, vm *vmv1alpha1.VirtualMachine, now time.Time) bool {
+	return ageLeft(pool, vm, now) < 0
+}
+
+// ageLeft is how long the member has before it ages out; it is positive
+// forever when the pool sets no maxMemberAge.
+func ageLeft(pool *vmv1alpha1.VirtualMachineWarmPool, vm *vmv1alpha1.VirtualMachine, now time.Time) time.Duration {
+	if pool.Spec.MaxMemberAge == nil || pool.Spec.MaxMemberAge.Duration <= 0 {
+		return time.Duration(math.MaxInt64)
+	}
+	return pool.Spec.MaxMemberAge.Duration - now.Sub(vm.CreationTimestamp.Time)
 }
 
 // UpToDateReason returns the reason of the VirtualMachine's UpToDate

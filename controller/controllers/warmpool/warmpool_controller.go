@@ -256,7 +256,7 @@ func (r *Reconciler) repair(ctx context.Context, pool *vmv1alpha1.VirtualMachine
 // under Recreate, and replaces members that never became ready.
 func (r *Reconciler) scale(ctx context.Context, pool *vmv1alpha1.VirtualMachineWarmPool, res *stamp.Resolved,
 	hash string, members []*vmv1alpha1.VirtualMachine) error {
-	var errs []error
+	errs := make([]error, 0, len(members)+1) // at most one per member, plus the create
 	timeout := memberReadyTimeout(pool)
 
 	// Replace members stuck not ready, and stale members under Recreate, but
@@ -278,16 +278,74 @@ func (r *Reconciler) scale(ctx context.Context, pool *vmv1alpha1.VirtualMachineW
 	}
 
 	want := int(ptrOr(pool.Spec.Replicas, 1))
-	switch diff := want - len(healthy); {
-	case diff > 0 && res != nil:
-		errs = append(errs, r.create(ctx, pool, res, hash, diff))
-	case diff < 0:
-		sort.SliceStable(healthy, func(i, j int) bool { return deletePriority(healthy[i], healthy[j], hash) })
-		for _, vm := range healthy[:-diff] {
+	fresh, aged := splitAged(pool, healthy, r.now())
+	freshReady := 0
+	for _, vm := range fresh {
+		if ReadyForClaim(pool, vm, hash) {
+			freshReady++
+		}
+	}
+	p := planAging(want, len(fresh), freshReady, aged)
+
+	if p.create > 0 && res != nil {
+		errs = append(errs, r.create(ctx, pool, res, hash, p.create))
+	}
+	if p.scaleDown > 0 {
+		sort.SliceStable(fresh, func(i, j int) bool { return deletePriority(fresh[i], fresh[j], hash) })
+		for _, vm := range fresh[:p.scaleDown] {
 			errs = append(errs, r.deleteMember(ctx, pool, vm, "the pool is scaling down"))
 		}
 	}
+	for _, vm := range p.retire {
+		r.event(pool, corev1.EventTypeNormal, "MemberAged",
+			"member %s is older than maxMemberAge %s and has been replaced", vm.Name, pool.Spec.MaxMemberAge.Duration)
+		errs = append(errs, r.deleteMember(ctx, pool, vm, "it exceeded maxMemberAge"))
+	}
 	return errors.Join(errs...)
+}
+
+// splitAged separates members past maxMemberAge from fresh ones. Aged members
+// come back oldest first.
+func splitAged(pool *vmv1alpha1.VirtualMachineWarmPool, members []*vmv1alpha1.VirtualMachine,
+	now time.Time) (fresh, aged []*vmv1alpha1.VirtualMachine) {
+	for _, vm := range members {
+		if Aged(pool, vm, now) {
+			aged = append(aged, vm)
+		} else {
+			fresh = append(fresh, vm)
+		}
+	}
+	sort.SliceStable(aged, func(i, j int) bool { return aged[i].CreationTimestamp.Before(&aged[j].CreationTimestamp) })
+	return fresh, aged
+}
+
+// agingPlan is what one reconcile does about counts and ages.
+type agingPlan struct {
+	create    int                          // fresh members to stamp
+	scaleDown int                          // surplus fresh members to delete
+	retire    []*vmv1alpha1.VirtualMachine // aged members to delete
+}
+
+// planAging decides creates and deletes, make-before-break: aged members are
+// replaced by fresh ones before they go, and each stays as claimable cover
+// until a fresh member is ready to take its place. Without aged members it
+// is plain scaling toward want. It is a pure function, for testing.
+func planAging(want, fresh, freshReady int, aged []*vmv1alpha1.VirtualMachine) agingPlan {
+	var p agingPlan
+	switch {
+	case fresh < want:
+		p.create = want - fresh
+	case fresh > want:
+		p.scaleDown = fresh - want
+		freshReady = min(freshReady, want)
+	}
+	// Keep only as many aged members as there are fresh ones still missing
+	// from a full, ready pool; retire the oldest first.
+	cover := max(0, want-freshReady)
+	if len(aged) > cover {
+		p.retire = aged[:len(aged)-cover]
+	}
+	return p
 }
 
 // create stamps n members in slow-start batches of 1, 2, 4, ... so that a
@@ -408,6 +466,9 @@ func (r *Reconciler) status(pool *vmv1alpha1.VirtualMachineWarmPool, hash string
 		} else if left := timeout - notReadyFor(vm, r.now()); left > 0 && (next == 0 || left < next) {
 			next = left
 		}
+		if left := ageLeft(pool, vm, r.now()); left > 0 && (next == 0 || left < next) {
+			next = left // wake up when the member ages out
+		}
 		if vm.Status.PowerState == vmv1alpha1.PowerStateSuspended {
 			suspended++
 		}
@@ -417,7 +478,9 @@ func (r *Reconciler) status(pool *vmv1alpha1.VirtualMachineWarmPool, hash string
 	}
 	pool.Status.Replicas = int32(len(members)) //nolint:gosec // bounded by replicas
 	pool.Status.ReadyReplicas, pool.Status.SuspendedReplicas, pool.Status.UpToDateReplicas = ready, suspended, upToDate
-	if want := ptrOr(pool.Spec.Replicas, 1); ready == want && int32(len(members)) == want { //nolint:gosec // bounded
+	// ready >= want, not ==: while aged members are replaced make-before-
+	// break the pool briefly holds more ready members than it wants.
+	if want := ptrOr(pool.Spec.Replicas, 1); ready >= want && int32(len(members)) >= want { //nolint:gosec // bounded
 		r.setCondition(pool, vmv1alpha1.WarmPoolConditionReady, metav1.ConditionTrue, vmv1alpha1.ReasonMembersReady, "")
 	} else {
 		r.setCondition(pool, vmv1alpha1.WarmPoolConditionReady, metav1.ConditionFalse, vmv1alpha1.ReasonMembersNotReady,

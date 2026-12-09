@@ -63,6 +63,8 @@ const (
 //	Suspended   mode Suspended and Suspended=True
 //	Expired     the shutdown time passed under ShutdownPolicy Retain
 //	Failed      the claimed machine was lost
+//	Releasing   the claim is being deleted; its machine is being torn down
+//	            (takes precedence over every row above)
 type ClaimPhase string
 
 const (
@@ -82,6 +84,10 @@ const (
 	// ClaimPhaseFailed means the claimed machine was lost. A failed claim is
 	// never re-bound.
 	ClaimPhaseFailed ClaimPhase = "Failed"
+	// ClaimPhaseReleasing means the claim is being deleted and its machine
+	// torn down. A consumer, such as an identity broker, revokes whatever it
+	// issued for the claim once it sees this phase.
+	ClaimPhaseReleasing ClaimPhase = "Releasing"
 )
 
 // VirtualMachineWarmPoolReference names a pool in the claim's namespace.

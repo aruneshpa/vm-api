@@ -200,3 +200,4 @@ This file breaks [plan.md](plan.md) into tasks. The tasks implement [spec.md](sp
 | SC-4 | T014 |
 | SC-5 | T002, T003, T064 |
 | SC-6 | T015 and all |
+- [x] T067 Round 4 (banlieue comparison): the pick order puts a current template first; a `Releasing` phase during the claim finalizer; `maxMemberAge` with make-before-break replacement (planning unit tests, a CEL envtest, a `Releasing` envtest). K9's no-credentials rule is accepted by the user.
