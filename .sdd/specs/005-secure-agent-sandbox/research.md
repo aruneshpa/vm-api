@@ -50,3 +50,7 @@ Confidence: ✔ read in source; ◐ stated in docs, not checked in code; ? not y
 | R4.6 | Can a jailed workload run an OCI image without setuid `newuidmap` or user namespaces (for example crun as the workload uid)? | D12, K5 |
 | R4.7 | SPIRE ≥ 1.10 agents renew by re-attesting when the node attestor supports it (per the round-2 reviewer, SPIRE CHANGELOG). Confirm with the reused agent plugin. | D4, D15, K3 |
 | R4.8 | KubeVirt `persistent: false` selects the `tpm-tis` model (KubeVirt user guide, persistent TPM and UEFI state). | D13, K1 |
+
+## R5. Phase 0 decisions
+
+To be written by T006, one row per spike (K1–K5).
