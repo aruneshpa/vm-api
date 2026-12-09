@@ -42,8 +42,9 @@ Confidence: ✔ read in source; ◐ stated in docs, not checked in code; ? not y
 
 | ID | Question | Why it matters |
 |---|---|---|
-| R4.1 | Does KubeVirt's persistent vTPM (swtpm) create an EK certificate, and can the provider read the EK public key without the guest? | FR-A1 on KubeVirt (risk R1). |
-| R4.2 | Which spire-tpm-plugin server mode can be driven from Kubernetes objects (CA bundle per provider, or an EK-hash list)? | FR-B3 (risk R2). |
-| R4.3 | Does the TPM node attestor support re-attestation after the agent SVID expires? | Suspend (D11, risk R3). |
-| R4.4 | Is NetworkPolicy enforced on a KubeVirt VM's virt-launcher pod with masquerade binding on the target CNI? | Platform egress (D8, risk R4). |
+| R4.1 | Can the provider read an **ephemeral** swtpm's EK public key host-side, without the guest? (On KubeVirt main, a persistent vTPM's swtpm local CA lives on the VM's own state PVC, kubevirt pkg/virt-launcher/virtwrap/manager.go:1145-1150, per the round-1 reviewer; so a CA chain proves nothing on KubeVirt.) | FR-A1, K1 |
+| R4.2 | ~~Which spire-tpm-plugin server mode can be driven from Kubernetes objects?~~ **Answered (round 1):** neither. The server admits an EK only from files in `ca_path` or `hash_path` on its filesystem (spiffe/spire-tpm-plugin pkg/server/server.go:44-45,100-112). Hence spec D4's own `vmapi_tpm` attestor. | D4 |
+| R4.3 | ~~Re-attestation after the agent SVID expires?~~ **Answered (round 1):** the plugin returns `CanReattest: true` (server.go:308), which also lets a copied EK seed re-attest; hence D13's ephemeral vTPM. | D13, D16 |
+| R4.4 | Is NetworkPolicy enforced on a KubeVirt VM's virt-launcher pod with masquerade binding on the target CNI? KubeVirt labels those pods `kubevirt.io=virt-launcher`; the provider adds only machine and VM-name labels to the VMI (vm-api-provider-kubevirt render.go:54-58,110). | D11, K4 |
+| R4.6 | Can a jailed workload run an OCI image without setuid `newuidmap` or user namespaces (for example crun as the workload uid)? | D12, K5 |
 | R4.5 | Do common downstreams (AWS STS web identity, GCP workload identity federation, Azure federated credentials) accept SPIRE JWT-SVIDs through the OIDC discovery provider without extra claims? | D5a. |
