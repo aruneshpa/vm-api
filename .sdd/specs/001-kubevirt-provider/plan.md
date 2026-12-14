@@ -6,7 +6,7 @@ Generated from [spec.md](spec.md). This file turns the spec into a build sequenc
 
 | | Part A (this repo) | Part B (provider repo) |
 |---|---|---|
-| Modules | `github.com/vm-api/vm-api` (`api/`), `github.com/vm-api/vm-api/controller` | New, proposed `github.com/vm-api/vm-api-provider-kubevirt` (D1) |
+| Modules | `github.com/vm-api/vm-api` (`api/`), `github.com/vm-api/vm-api/controller` | New: `github.com/vm-api/vm-api-provider-kubevirt` (D1) |
 | Language | Go per `go.mod` (1.23 floor) | Go 1.26 (forced by `kubevirt.io/api` v1.10, R3.18) |
 | Key deps | apimachinery v0.31, controller-runtime v0.19 | `kubevirt.io/api` v1.10.x, `kubevirt.io/containerized-data-importer-api` v1.66.x, `k8s.io/*` v0.36.x, matching controller-runtime |
 | Codegen | `make generate` (controller-gen, pinned in `hack/tools`) | controller-gen for deepcopy, CRD and RBAC |

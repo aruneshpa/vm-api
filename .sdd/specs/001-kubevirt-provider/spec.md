@@ -37,7 +37,7 @@ The work has two parts:
 
 | ID | Decision | Rationale |
 |---|---|---|
-| D1 | The provider lives in a **separate repository**. Proposed module path: `github.com/vm-api/vm-api-provider-kubevirt`, final path TBD by maintainers. | User decision. Matches the repo statement that "provider implementations are separate from this repository", and matches Proxmox. |
+| D1 | The provider lives in a **separate repository**. Module path `github.com/vm-api/vm-api-provider-kubevirt`, hosted at [vm-api/vm-api-provider-kubevirt](https://github.com/vm-api/vm-api-provider-kubevirt) (moved into the org in #23). | User decision. Matches the repo statement that "provider implementations are separate from this repository", and matches Proxmox. |
 | D2 | **Same-cluster topology.** The `kubevirt.io` VM, DataVolumes, and Secrets are created in the namespace of the `KubeVirtMachine` and owned by it. Remote infra clusters are out of scope. The platform client sits behind an interface (FR-B11.3), so that remote support can be added later without a rewrite. | User decision. Simple RBAC, native watches, and credential-free e2e. |
 | D3 | **`Suspended` maps to KubeVirt pause.** Pause freezes the vCPUs but keeps the pod, memory, and node reservation. That is documented, not hidden. | User decision. |
 | D4 | Spec layout is spec-kit style under `.sdd/specs/001-kubevirt-provider/`. `plan.md`, `tasks.md`, and `data-model.md` are generated from this file later. | User decision. |
